@@ -1,0 +1,93 @@
+import hashlib
+import subprocess
+import threading
+import uuid
+from pathlib import Path
+
+from .agents import PROMPT_VERSION, DeepSeekAgent, RuleAgent
+from .evaluation import metrics
+from .kernel import Kernel
+from .models import Scenario
+from .settings import Settings
+from .storage import ConflictError, Store
+
+
+class TownService:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.store = Store(settings.database)
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+
+    def create(self, scenario: Scenario) -> dict:
+        if scenario.strategy == "deepseek" and not self.settings.api_key:
+            raise ValueError("Set DEEPSEEK_API_KEY in .env or select strategy=rules")
+        run_id = uuid.uuid4().hex
+        try:
+            revision = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            revision = "unknown"
+        source = hashlib.sha256()
+        for path in sorted(Path(__file__).parent.glob("*.py")):
+            source.update(path.name.encode())
+            source.update(path.read_bytes())
+        metadata = {
+            "code_revision": revision,
+            "source_sha256": source.hexdigest(),
+            "schema_version": "mvp-v1",
+            "prompt_version": PROMPT_VERSION,
+            "model": self.settings.model if scenario.strategy == "deepseek" else None,
+            "model_temperature": 0,
+            "model_max_tokens": 500,
+            "model_timeout": self.settings.timeout,
+            "model_attempts": 2,
+            "failure_policy": "record_and_wait",
+            "governance_implemented": False,
+            "governance_effective_mode": "off",
+            "scheduling": "common_snapshot",
+            "random_streams": "sha256(seed,week,mechanism,entity)",
+        }
+        self.store.create(run_id, scenario, metadata, Kernel(scenario).world)
+        return self.store.get(run_id)
+
+    def advance(self, run_id: str, steps: int) -> dict:
+        if not 1 <= steps <= 260:
+            raise ValueError("steps must be between 1 and 260")
+        with self._locks_guard:
+            lock = self._locks.setdefault(run_id, threading.Lock())
+        if not lock.acquire(blocking=False):
+            raise ConflictError("run is already advancing")
+        try:
+            run = self.store.get(run_id)
+            if run["status"] == "paused":
+                raise ConflictError("run is paused; resume it first")
+            scenario = Scenario.model_validate(run["config"])
+            if scenario.strategy == "deepseek" and run["metadata"]["model"] != self.settings.model:
+                raise ConflictError("configured model differs from the saved run model")
+            kernel = Kernel(scenario, self.store.snapshot(run_id))
+            agent = DeepSeekAgent(self.settings) if scenario.strategy == "deepseek" else RuleAgent()
+            revision = run["revision"]
+            for _ in range(min(steps, scenario.weeks - kernel.world.week)):
+                events = kernel.tick(agent)
+                revision = self.store.commit(
+                    run_id, revision, kernel.world, events, kernel.world.week >= scenario.weeks
+                )
+            return {"run": self.store.get(run_id), "metrics": metrics(kernel.world)}
+        finally:
+            lock.release()
+
+    def export(self, run_id: str) -> dict:
+        events = []
+        cursor = 0
+        while batch := self.store.events(run_id, cursor, 1000):
+            events.extend(batch)
+            cursor = batch[-1]["sequence"]
+        world = self.store.snapshot(run_id)
+        return {
+            "run": self.store.get(run_id),
+            "state": world.model_dump(),
+            "metrics": metrics(world),
+            "events": events,
+        }

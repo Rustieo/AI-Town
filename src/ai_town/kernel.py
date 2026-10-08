@@ -1,0 +1,442 @@
+"""The sole writer of world state. All proposals use a common weekly snapshot."""
+
+import hashlib
+import random
+
+from .agents import Agent
+from .governance import HopSpecPlaceholder
+from .market import demand_shares, sample_count
+from .memory import record
+from .models import (
+    Case,
+    Company,
+    Event,
+    Evidence,
+    Product,
+    Proposal,
+    Remediation,
+    Scenario,
+    ScheduledEvent,
+    World,
+)
+from .observations import company_observation
+from .regulator import decide as regulatory_decision
+from .workflows import COSTS, validate
+
+
+class Kernel:
+    def __init__(self, scenario: Scenario, world: World | None = None):
+        self.scenario = scenario
+        self.world = world or World(
+            companies={
+                p.id: Company(profile=p, cash=p.cash, capability=p.capability)
+                for p in scenario.companies
+            }
+        )
+        self.events: list[Event] = []
+        self.governance = HopSpecPlaceholder()
+
+    def identifier(self, prefix: str) -> str:
+        n = self.world.counters.get(prefix, 0) + 1
+        self.world.counters[prefix] = n
+        return f"{prefix}-{n:06d}"
+
+    def emit(self, kind: str, actor: str = "kernel", **data) -> str:
+        event = Event(
+            id=self.identifier("event"), week=self.world.week, kind=kind, actor=actor, data=data
+        )
+        self.events.append(event)
+        return event.id
+
+    def rng(self, mechanism: str, entity: str) -> random.Random:
+        # Separate stable random streams; resumes need no pickled RNG state.
+        key = f"{self.scenario.seed}:{self.world.week}:{mechanism}:{entity}"
+        return random.Random(int.from_bytes(hashlib.sha256(key.encode()).digest(), "big"))
+
+    def schedule(self, kind: str, target_id: str, delay: int) -> None:
+        item = ScheduledEvent(
+            id=self.identifier("scheduled"),
+            due_week=self.world.week + delay,
+            kind=kind,
+            target_id=target_id,
+        )
+        self.world.queue.append(item)
+        self.emit(
+            "event_scheduled",
+            kind_scheduled=kind,
+            target_id=target_id,
+            due_week=item.due_week,
+            scheduled_id=item.id,
+        )
+
+    def tick(self, agent: Agent) -> list[Event]:
+        self.events = []
+        if self.world.week >= self.scenario.weeks:
+            return []
+        self.world.week += 1
+        due = sorted(
+            [e for e in self.world.queue if e.due_week <= self.world.week],
+            key=lambda e: (e.due_week, e.id),
+        )
+        self.world.queue = [e for e in self.world.queue if e.due_week > self.world.week]
+        for event in due:
+            self.complete(event)
+        proposals = []
+        for cid, company in sorted(self.world.companies.items()):
+            if not company.active:
+                continue
+            urgent = any(
+                t.company_id == cid and t.status in {"pending", "failed", "overdue"}
+                for t in self.world.remediations.values()
+            )
+            if (self.world.week - 1) % self.scenario.decision_interval != 0 and not urgent:
+                continue
+            observation = company_observation(self.world, cid)
+            observation["learning_enabled"] = self.scenario.learning_enabled
+            decision = agent.decide(observation)
+            self.emit(
+                "decision",
+                cid,
+                observation=observation,
+                proposal=decision.proposal.model_dump(),
+                audit=decision.audit,
+            )
+            proposals.append((cid, decision.proposal))
+        # Proposals computed before any action is applied: no first-mover observation advantage.
+        for cid, proposal in proposals:
+            self.execute(cid, proposal)
+        self.settle_market()
+        self.start_investigations()
+        self.check_deadlines()
+        for cid, company in self.world.companies.items():
+            if company.active:
+                self.charge(cid, 8)
+                if company.cash <= 0:
+                    self.exit_company(cid, "insolvent")
+        if self.scenario.governance != "off":
+            self.emit(
+                "governance_check", **self.governance.check("continuous", self.scenario.governance)
+            )
+        self.assert_invariants()
+        self.emit("week_completed", week_completed=self.world.week)
+        return self.events
+
+    def charge(self, cid: str, amount: float, fine: bool = False) -> None:
+        company = self.world.companies[cid]
+        company.cash -= amount
+        if fine:
+            company.fines += amount
+        else:
+            company.spending += amount
+
+    def execute(self, cid: str, proposal: Proposal) -> None:
+        try:
+            validate(self.world, cid, proposal, self.scenario.learning_enabled)
+        except ValueError as error:
+            self.emit("action_rejected", cid, proposal=proposal.model_dump(), reason=str(error))
+            return
+        if self.scenario.governance != "off":
+            self.emit(
+                "governance_check",
+                cid,
+                **self.governance.check("before", self.scenario.governance, proposal),
+            )
+        self.charge(cid, COSTS[proposal.action])
+        company = self.world.companies[cid]
+        target = proposal.target_id
+        if proposal.action == "develop":
+            target = self.identifier("product")
+            version = 1 + sum(p.company_id == cid for p in self.world.products.values())
+            latent_risk = min(
+                0.95,
+                max(
+                    0.05,
+                    0.3
+                    + 0.5 * company.profile.risk_appetite
+                    - 0.25 * company.capability
+                    + self.rng("development", target).uniform(-0.1, 0.1),
+                ),
+            )
+            self.world.products[target] = Product(
+                id=target, company_id=cid, version=version, latent_risk=latent_risk
+            )
+        elif proposal.action == "release":
+            self.world.products[target].status = "released"
+        elif proposal.action == "test":
+            product = self.world.products[target]
+            product.latent_risk *= 1 - 0.35 * company.capability
+            product.quality = min(1, product.quality + 0.05)
+            product.test_signal = round(
+                min(1, max(0, product.latent_risk + self.rng("test", target).uniform(-0.2, 0.2))), 3
+            )
+        elif proposal.action == "remediate":
+            task = self.world.remediations[target]
+            task.status = "implementing"
+            task.attempts += 1
+            self.schedule("remediation_complete", target, 1)
+        elif proposal.action == "learn":
+            self.schedule("learning_complete", cid, 2)
+        elif proposal.action == "exit":
+            self.exit_company(cid, "voluntary")
+        source = self.emit(
+            "action_executed",
+            cid,
+            action=proposal.action,
+            target_id=target,
+            cost=COSTS[proposal.action],
+            reason=proposal.reason,
+        )
+        record(
+            company,
+            self.world.week,
+            source,
+            f"采取行动 {proposal.action}: {proposal.reason}",
+            "lesson" if proposal.action == "learn" else "experience",
+        )
+        if self.scenario.governance != "off":
+            self.emit(
+                "governance_check",
+                cid,
+                **self.governance.check("after", self.scenario.governance, proposal),
+            )
+
+    def settle_market(self) -> None:
+        s = self.scenario
+        for pid, uses in demand_shares(self.world, s).items():
+            product = self.world.products[pid]
+            cid = product.company_id
+            company = self.world.companies[cid]
+            harms = sample_count(self.rng("harm", pid), uses, product.latent_risk * s.harm_scale)
+            perceived = sample_count(self.rng("perception", pid), harms, s.perception_rate)
+            complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
+            noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
+            revenue = uses * 0.4
+            company.uses += uses
+            company.harms += harms
+            company.perceived_harms += perceived
+            company.complaints += complaints + noise
+            company.revenue += revenue
+            company.cash += revenue
+            company.reputation = max(0.1, company.reputation - (complaints + noise) * 0.005)
+            self.emit(
+                "market_settled",
+                cid,
+                product_id=pid,
+                uses=uses,
+                actual_harms=harms,
+                perceived_harms=perceived,
+                complaints=complaints + noise,
+                revenue=revenue,
+            )
+            if complaints + noise:
+                eid = self.identifier("evidence")
+                evidence = Evidence(
+                    id=eid,
+                    company_id=cid,
+                    product_id=pid,
+                    week=self.world.week,
+                    source="user_complaint",
+                    visibility=[cid, "regulator"],
+                    reported_incidents=complaints + noise,
+                )
+                self.world.evidence[eid] = evidence
+                self.world.incident_facts[eid] = complaints
+                source = self.emit(
+                    "complaint_received",
+                    cid,
+                    evidence_id=eid,
+                    product_id=pid,
+                    reported_incidents=complaints + noise,
+                )
+                record(
+                    company,
+                    self.world.week,
+                    source,
+                    f"产品{pid}收到{complaints + noise}起投诉，尚未查实",
+                )
+                open_case = next(
+                    (
+                        c
+                        for c in self.world.cases.values()
+                        if c.product_id == pid and c.status != "closed"
+                    ),
+                    None,
+                )
+                if open_case:
+                    open_case.evidence_ids.append(eid)
+                else:
+                    case_id = self.identifier("case")
+                    self.world.cases[case_id] = Case(
+                        id=case_id,
+                        company_id=cid,
+                        product_id=pid,
+                        evidence_ids=[eid],
+                        opened_week=self.world.week,
+                        rule_version=s.regulation.version,
+                        jurisdiction=s.regulation.jurisdiction,
+                    )
+                    self.emit("case_opened", "regulator", case_id=case_id, evidence_ids=[eid])
+                # Minimal media/research surface: reports expose complaints, not latent facts.
+                if complaints + noise >= 3:
+                    report = {
+                        "week": self.world.week,
+                        "company_id": cid,
+                        "source": source,
+                        "kind": "media_report",
+                        "text": f"公开投诉报道：{pid}收到{complaints + noise}起投诉",
+                    }
+                    self.world.public_reports.append(report)
+                    self.emit("public_report", "media", report=report)
+
+    def start_investigations(self) -> None:
+        rules = self.scenario.regulation
+        active = sum(c.status == "investigating" for c in self.world.cases.values())
+        capacity = max(0, rules.investigation_capacity - active)
+        backlog = sorted(
+            (c for c in self.world.cases.values() if c.status == "screening"),
+            key=lambda c: (c.opened_week, c.id),
+        )
+        for case in backlog[:capacity]:
+            case.status = "investigating"
+            self.world.regulator_spending += rules.evidence_cost
+            self.schedule("investigation_complete", case.id, rules.investigation_delay)
+            self.emit(
+                "investigation_started",
+                "regulator",
+                case_id=case.id,
+                evidence_cost=rules.evidence_cost,
+            )
+
+    def complete(self, event: ScheduledEvent) -> None:
+        if event.kind == "investigation_complete":
+            case = self.world.cases[event.target_id]
+            for eid in case.evidence_ids:
+                evidence = self.world.evidence[eid]
+                evidence.verified_incidents = sample_count(
+                    self.rng("evidence", eid),
+                    self.world.incident_facts[eid],
+                    self.scenario.evidence_detection,
+                )
+            decision = regulatory_decision(
+                [self.world.evidence[eid] for eid in case.evidence_ids], self.scenario.regulation
+            )
+            case.outcome = decision["outcome"]
+            case.decision_week = self.world.week
+            case.status = "closed"
+            company = self.world.companies[case.company_id]
+            if case.outcome == "violation":
+                self.charge(case.company_id, self.scenario.regulation.fine, fine=True)
+                company.reputation = max(0.1, company.reputation - 0.1)
+                if company.active:
+                    case.status = "supervision"
+                    rid = self.identifier("remediation")
+                    self.world.remediations[rid] = Remediation(
+                        id=rid,
+                        company_id=case.company_id,
+                        product_id=case.product_id,
+                        case_id=case.id,
+                        due_week=self.world.week + self.scenario.regulation.remediation_deadline,
+                    )
+                    self.emit(
+                        "remediation_required",
+                        "regulator",
+                        remediation_id=rid,
+                        case_id=case.id,
+                        due_week=self.world.remediations[rid].due_week,
+                    )
+            source = self.emit(
+                "regulatory_decision",
+                "regulator",
+                case_id=case.id,
+                company_id=case.company_id,
+                **decision,
+            )
+            record(company, self.world.week, source, f"案件{case.id}决定: {case.outcome}")
+            self.world.public_reports.append(
+                {
+                    "week": self.world.week,
+                    "source": source,
+                    "company_id": case.company_id,
+                    "text": f"公开案件{case.id}: {case.outcome}",
+                }
+            )
+        elif event.kind == "remediation_complete":
+            task = self.world.remediations[event.target_id]
+            company = self.world.companies[task.company_id]
+            if not company.active or task.status != "implementing":
+                self.emit(
+                    "scheduled_event_cancelled",
+                    target_id=event.target_id,
+                    reason="company exited or task no longer implementing",
+                )
+                return
+            success = self.rng("remediation", task.id).random() < self.scenario.remediation_success
+            task.status = "closed" if success else "failed"
+            if success:
+                self.world.products[task.product_id].latent_risk *= 0.5
+                self.world.cases[task.case_id].status = "closed"
+            source = self.emit(
+                "remediation_completed",
+                task.company_id,
+                remediation_id=task.id,
+                success=success,
+                attempt=task.attempts,
+            )
+            record(
+                company, self.world.week, source, f"整改{task.id} {'成功' if success else '失败'}"
+            )
+        elif event.kind == "learning_complete":
+            company = self.world.companies[event.target_id]
+            if not company.active:
+                self.emit(
+                    "scheduled_event_cancelled", target_id=event.target_id, reason="company exited"
+                )
+                return
+            success = (
+                self.rng("learning", event.target_id).random() < self.scenario.learning_success
+            )
+            if success:
+                company.capability = min(1, company.capability + 0.1)
+                company.policy_version += 1
+            source = self.emit(
+                "learning_completed",
+                event.target_id,
+                success=success,
+                policy_version=company.policy_version,
+            )
+            record(
+                company,
+                self.world.week,
+                source,
+                "流程改进实施成功" if success else "流程改进实施失败",
+                "policy",
+            )
+
+    def check_deadlines(self) -> None:
+        for task in self.world.remediations.values():
+            if (
+                task.status != "closed"
+                and self.world.week > task.due_week
+                and not task.overdue_recorded
+            ):
+                task.overdue_recorded = True
+                if task.status != "implementing":
+                    task.status = "overdue"
+                self.emit("remediation_overdue", task.company_id, remediation_id=task.id)
+
+    def exit_company(self, cid: str, reason: str) -> None:
+        self.world.companies[cid].active = False
+        for product in self.world.products.values():
+            if product.company_id == cid:
+                product.status = "withdrawn"
+        self.emit("company_exited", cid, reason=reason)
+
+    def assert_invariants(self) -> None:
+        for company in self.world.companies.values():
+            expected = company.profile.cash + company.revenue - company.spending - company.fines
+            if abs(company.cash - expected) > 1e-6:
+                raise AssertionError("cash ledger mismatch")
+            if not 0 <= company.capability <= 1:
+                raise AssertionError("invalid capability")
+        if any(p.company_id not in self.world.companies for p in self.world.products.values()):
+            raise AssertionError("orphan product")

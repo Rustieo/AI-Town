@@ -1,0 +1,118 @@
+import asyncio
+import json
+
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import Field
+
+from .evaluation import metrics
+from .models import Model, Scenario
+from .observations import company_observation
+from .service import TownService
+from .settings import Settings
+from .storage import ConflictError
+
+
+class StepRequest(Model):
+    steps: int = Field(default=1, ge=1, le=260)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    service = TownService(settings or Settings.from_env())
+    app = FastAPI(
+        title="AI 合规小镇 MVP",
+        version="0.1.0",
+        description="本地研究后台；state/events/export 为研究者全量视角。HopSpec 尚未实现。",
+    )
+    app.state.service = service
+
+    @app.exception_handler(KeyError)
+    async def missing(request: Request, error: KeyError):
+        return JSONResponse(
+            status_code=404, content={"detail": "Run, company or snapshot not found"}
+        )
+
+    @app.exception_handler(ConflictError)
+    async def conflict(request: Request, error: ConflictError):
+        return JSONResponse(status_code=409, content={"detail": str(error)})
+
+    @app.exception_handler(ValueError)
+    async def invalid(request: Request, error: ValueError):
+        return JSONResponse(status_code=400, content={"detail": str(error)})
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "governance_implemented": False}
+
+    @app.post("/runs", status_code=201)
+    def create_run(scenario: Scenario):
+        return service.create(scenario)
+
+    @app.get("/runs")
+    def list_runs():
+        return service.store.list_runs()
+
+    @app.get("/runs/{run_id}")
+    def get_run(run_id: str):
+        return service.store.get(run_id)
+
+    @app.post("/runs/{run_id}/step")
+    def step(run_id: str, command: StepRequest):
+        return service.advance(run_id, command.steps)
+
+    @app.post("/runs/{run_id}/pause")
+    def pause(run_id: str):
+        return service.store.set_status(run_id, "paused")
+
+    @app.post("/runs/{run_id}/resume")
+    def resume(run_id: str):
+        return service.store.set_status(run_id, "ready")
+
+    @app.get("/runs/{run_id}/state")
+    def state(run_id: str, week: int | None = Query(default=None, ge=0)):
+        return service.store.snapshot(run_id, week).model_dump()
+
+    @app.get("/runs/{run_id}/companies/{company_id}/observation")
+    def observation(run_id: str, company_id: str):
+        result = company_observation(service.store.snapshot(run_id), company_id)
+        result["learning_enabled"] = service.store.get(run_id)["config"]["learning_enabled"]
+        return result
+
+    @app.get("/runs/{run_id}/metrics")
+    def get_metrics(run_id: str):
+        return metrics(service.store.snapshot(run_id))
+
+    @app.get("/runs/{run_id}/events")
+    def events(
+        run_id: str,
+        after: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=1000),
+    ):
+        return service.store.events(run_id, after, limit)
+
+    @app.get("/runs/{run_id}/stream")
+    def stream(run_id: str, request: Request, after: int = Query(default=0, ge=0)):
+        service.store.get(run_id)
+
+        async def generate():
+            cursor = after
+            while not await request.is_disconnected():
+                batch = await asyncio.to_thread(service.store.events, run_id, cursor, 100)
+                for event in batch:
+                    cursor = event["sequence"]
+                    yield f"id: {cursor}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                run = await asyncio.to_thread(service.store.get, run_id)
+                if run["status"] == "completed" and not batch:
+                    yield "event: end\ndata: {}\n\n"
+                    return
+                if not batch:
+                    yield ": heartbeat\n\n"
+                    await asyncio.sleep(1)
+
+        return StreamingResponse(generate(), media_type="text/event-stream")
+
+    @app.get("/runs/{run_id}/export")
+    def export(run_id: str):
+        return service.export(run_id)
+
+    return app
