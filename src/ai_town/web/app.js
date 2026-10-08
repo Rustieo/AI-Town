@@ -484,9 +484,18 @@ function renderInspector() {
       products
         .map(
           (p) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div><small>v${p.version} · 质量 ${percent(p.quality)} · 测试信号 ${p.test_signal === null ? "未测试" : percent(p.test_signal)}</small></div>`,
+            `<div class="detail-record"><div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div><small>v${p.version} / r${p.revision ?? 1} · ${esc(p.line_id || p.id)} · ${p.status === "development" ? esc(({concept: "待需求设计", designed: "待数据准备", data_ready: "待训练集成", ready: "技术就绪"})[p.phase] || "技术就绪") : ""} · 质量 ${percent(p.quality)} · 测试信号 ${p.test_signal === null ? "未测试" : percent(p.test_signal)}</small></div>`,
         )
         .join("") || '<p class="quiet">第一款产品还在酝酿中。</p>';
+  if (state.tab === "products") {
+    const work = Object.values(w.work_items ?? {}).filter((item) => item.company_id === state.selected);
+    const running = work.filter((item) => item.status === "running");
+    records += `<div class="detail-label">生产工作 · 团队 ${running.length}/${c.profile.work_capacity ?? 2}</div>`;
+    records += work.slice(-12).reverse().map((item) => `<div class="detail-record"><div class="record-head"><strong>${esc(ACTIONS[item.action])}</strong><span>${esc(({running: "进行中", completed: "已完成", failed: "失败", cancelled: "已取消"})[item.status])}</span></div><small>${esc(item.target_id)} · 投入 ${number(item.cost)} · ${item.step_index}/${item.steps.length} 步完成</small>${item.status === "running" ? `<div>${esc(item.steps[item.step_index])} · ${esc(item.owners[item.step_index])} · 预计 W${item.due_week}</div>` : ""}<small>${item.outputs.map((o) => `${esc(o.step)} W${o.week}`).join(" → ")}</small></div>`).join("");
+    const materials = Object.values(w.artifacts ?? {}).filter((item) => item.company_id === state.selected);
+    records += materials.length ? '<div class="detail-label">最近材料（保留历史修订版）</div>' : '';
+    records += materials.slice(-6).reverse().map((item) => `<div class="detail-record">${esc(ACTIONS[item.kind])} · ${esc(item.product_id)} / r${item.revision}<small>W${item.week} · ${esc(item.findings.recommendation ?? (item.findings.signal != null ? `测试信号 ${percent(item.findings.signal)}` : item.findings.success ? "材料已归档" : "工作未成功"))}${item.findings.reported_incidents != null ? ` · 分析 ${number(item.findings.reported_incidents)} 起投诉` : ""}</small></div>`).join("");
+  }
   if (state.tab === "memories")
     records =
       c.memories
@@ -508,7 +517,7 @@ function renderInspector() {
               .filter((t) => t.case_id === item.id)
               .map(
                 (t) =>
-                  `<div>${STATUS[t.status]} · 截止 W${t.due_week} · 尝试 ${t.attempts} 次</div>`,
+                  `<div>${STATUS[t.status]}${t.overdue_recorded ? " · 曾逾期" : ""} · 截止 W${t.due_week} · 尝试 ${t.attempts} 次</div>`,
               )
               .join("")}</div>`,
         )
@@ -544,7 +553,7 @@ function renderInstitution() {
         .join("");
   if (kind === "market")
     content =
-      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => p.status === "released").length}</strong></div></div>` +
+      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div></div>` +
       w.public_reports
         .slice(-20)
         .reverse()

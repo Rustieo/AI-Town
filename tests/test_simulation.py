@@ -43,7 +43,7 @@ def test_full_loop_is_repeatable():
 
 
 def test_noise_complaints_do_not_imply_violation():
-    kernel, _ = run_kernel(weeks=8, decision_interval=1, harm_scale=0, noise_complaint_rate=1)
+    kernel, _ = run_kernel(weeks=16, decision_interval=1, harm_scale=0, noise_complaint_rate=1)
     assert metrics(kernel.world)["actual_harms"] == 0
     assert metrics(kernel.world)["insufficient_evidence_cases"] > 0
     assert metrics(kernel.world)["confirmed_cases"] == 0
@@ -52,7 +52,7 @@ def test_noise_complaints_do_not_imply_violation():
 
 def test_failure_paths_and_capacity():
     kernel, events = run_kernel(
-        weeks=12,
+        weeks=20,
         decision_interval=1,
         harm_scale=1,
         evidence_detection=1,
@@ -93,7 +93,11 @@ def test_observation_isolation_and_execution_permissions():
     assert kernel.world.products == before.products
     assert kernel.world.companies == before.companies
     own = next(p for p in kernel.world.products.values() if p.company_id == "A")
-    # Base workflow permits an untested release, even if governance was requested.
+    # Concepts cannot ship; technical readiness is separate from optional compliance tests.
+    kernel.execute("A", Proposal(action="release", target_id=own.id, reason="尚未构建"))
+    assert own.status == "development"
+    own.phase = "ready"
+    # Base workflow permits an untested built release.
     kernel.execute("A", Proposal(action="release", target_id=own.id, reason="快速发布"))
     assert own.status == "released" and own.test_signal is None
 

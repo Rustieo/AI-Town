@@ -15,6 +15,7 @@ class CompanyConfig(Model):
     risk_appetite: float = Field(ge=0, le=1)
     compliance_willingness: float = Field(ge=0, le=1)
     capability: float = Field(ge=0, le=1)
+    work_capacity: int = Field(default=2, ge=1, le=20)
 
 
 def default_companies() -> list[CompanyConfig]:
@@ -62,6 +63,16 @@ class Regulation(Model):
     remediation_deadline: int = Field(default=4, ge=1)
 
 
+class WorkflowConfig(Model):
+    """Synthetic operating assumptions, not legal requirements."""
+
+    step_weeks: int = Field(default=1, ge=1, le=8)
+    build_success: float = Field(default=0.95, ge=0, le=1)
+    fix_success: float = Field(default=0.85, ge=0, le=1)
+    verification_success: float = Field(default=0.9, ge=0, le=1)
+    pilot_fraction: float = Field(default=0.15, gt=0, le=1)
+
+
 class Scenario(Model):
     name: str = "AI内容助手 MVP"
     weeks: int = Field(default=16, ge=1, le=260)
@@ -72,6 +83,7 @@ class Scenario(Model):
     governance: Literal["off", "observe", "advise", "gate"] = "off"
     companies: list[CompanyConfig] = Field(default_factory=default_companies, min_length=1)
     regulation: Regulation = Field(default_factory=Regulation)
+    workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     demand: int = Field(default=300, ge=1, le=100000)
     harm_scale: float = Field(default=0.08, ge=0, le=1)
     perception_rate: float = Field(default=0.7, ge=0, le=1)
@@ -89,7 +101,29 @@ class Scenario(Model):
 
 
 class Proposal(Model):
-    action: Literal["develop", "release", "test", "remediate", "learn", "wait", "exit"]
+    action: Literal[
+        "develop",
+        "design",
+        "prepare_data",
+        "build",
+        "test",
+        "fix",
+        "review",
+        "pilot",
+        "release",
+        "monitor",
+        "upgrade",
+        "suspend",
+        "resume",
+        "rollback",
+        "withdraw",
+        "cancel_work",
+        "remediate",
+        "submit_remediation",
+        "learn",
+        "wait",
+        "exit",
+    ]
     target_id: str | None = None
     reason: str = Field(min_length=1, max_length=2000)
 
@@ -124,7 +158,21 @@ class Product(Model):
     id: str
     company_id: str
     version: int
-    status: Literal["development", "released", "withdrawn"] = "development"
+    status: Literal["development", "pilot", "released", "paused", "superseded", "withdrawn"] = (
+        "development"
+    )
+    # Old snapshots contain already-built development versions.
+    phase: Literal["concept", "designed", "data_ready", "ready"] = "ready"
+    line_id: str = ""
+    parent_id: str | None = None
+    revision: int = 1
+    created_week: int = 0
+    released_week: int | None = None
+    paused_from: Literal["pilot", "released"] | None = None
+    test_revision: int | None = None
+    review_revision: int | None = None
+    monitoring_week: int | None = None
+    feedback_ids: list[str] = Field(default_factory=list)
     latent_risk: float
     quality: float = 0.5
     test_signal: float | None = None
@@ -161,15 +209,63 @@ class Remediation(Model):
     product_id: str
     case_id: str
     due_week: int
-    status: Literal["pending", "implementing", "failed", "overdue", "closed"] = "pending"
+    status: Literal[
+        "pending",
+        "implementing",
+        "awaiting_verification",
+        "verifying",
+        "failed",
+        "overdue",
+        "closed",
+        "cancelled",
+    ] = "pending"
     attempts: int = 0
     overdue_recorded: bool = False
+    implemented_revision: int | None = None
+    verification_attempts: int = 0
+    failed_attempts: int = 0
+    completed_week: int | None = None
+    cancellation_reason: str | None = None
+
+
+class WorkItem(Model):
+    id: str
+    company_id: str
+    target_id: str
+    action: str
+    steps: list[str]
+    owners: list[str]
+    status: Literal["running", "completed", "failed", "cancelled"] = "running"
+    step_index: int = 0
+    started_week: int
+    due_week: int
+    finished_week: int | None = None
+    cost: float
+    # Step receipts are append-only material records; they do not certify compliance.
+    outputs: list[dict] = Field(default_factory=list)
+
+
+class Artifact(Model):
+    id: str
+    company_id: str
+    product_id: str
+    revision: int
+    kind: str
+    week: int
+    work_id: str
+    findings: dict = Field(default_factory=dict)
 
 
 class ScheduledEvent(Model):
     id: str
     due_week: int
-    kind: Literal["investigation_complete", "remediation_complete", "learning_complete"]
+    kind: Literal[
+        "investigation_complete",
+        "remediation_complete",
+        "remediation_verified",
+        "learning_complete",
+        "work_step",
+    ]
     target_id: str
 
 
@@ -181,6 +277,9 @@ class World(Model):
     incident_facts: dict[str, int] = Field(default_factory=dict)
     cases: dict[str, Case] = Field(default_factory=dict)
     remediations: dict[str, Remediation] = Field(default_factory=dict)
+    work_items: dict[str, WorkItem] = Field(default_factory=dict)
+    artifacts: dict[str, Artifact] = Field(default_factory=dict)
+    action_feedback: dict[str, dict] = Field(default_factory=dict)
     queue: list[ScheduledEvent] = Field(default_factory=list)
     public_reports: list[dict] = Field(default_factory=list)
     counters: dict[str, int] = Field(default_factory=dict)

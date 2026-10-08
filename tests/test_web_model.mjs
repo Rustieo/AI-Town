@@ -198,3 +198,22 @@ test("message animations reflect executed events, never proposed or future actio
     2,
   );
 });
+
+test("production progress and remediation acceptance remain distinct in the UI", () => {
+  const working = {
+    ...world,
+    work_items: {
+      work1: { company_id: "custom", status: "running", step_index: 1,
+        steps: ["需求分析", "方案设计"] },
+    },
+  };
+  assert.equal(companyActivity(working, events, "custom").label, "方案设计 · 1 项在途");
+  const implementation = {
+    week: 2, actor: "custom", kind: "remediation_completed",
+    data: { remediation_id: "task1", attempt: 1, success: true },
+  };
+  assert.match(describeEvent(implementation, world).text, /待提交验收/);
+  const verification = { ...implementation, actor: "regulator", kind: "remediation_verified" };
+  assert.match(describeEvent(verification, world).text, /验收通过/);
+  assert.equal(describeEvent(verification, world).category, "regulation");
+});

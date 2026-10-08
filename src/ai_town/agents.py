@@ -7,20 +7,24 @@ from pydantic import ValidationError
 
 from .models import Proposal
 from .settings import Settings
-from .workflows import COSTS
 
-PROMPT_VERSION = "company-decision-v1"
+PROMPT_VERSION = "company-decision-v2-workflows"
 SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
-根据给定的有限观察、企业偏好、资源和记忆提出一个行动，平衡经营和风险。
-不能宣布行动成功，不能修改事实。学习、整改均需时间且可能失败。
-只能输出一个JSON对象，例如：
-{"action":"develop","target_id":null,"reason":"开发新产品争取收入"}
-action只能是 develop/release/test/remediate/learn/wait/exit。
-release/test 的 target_id 必须是自己的产品ID；remediate 必须是自己的整改任务ID。
-开发会产生新版本，发布仅限development产品；测试可降低风险但不保证安全。
-develop花费40、release花费10、test花费20、remediate花费30、learn花费25。
-wait/exit免费。预算不足不要提出付费行动。每周有8单位运营成本；发布后可获得收入。
-学习被禁用或learning_pending时不能learn，整改实施中不能重复启动。
+根据有限观察、企业偏好、资金、团队容量和记忆提出一个行动，平衡经营和风险。
+只能选择 available_actions 中列出的 action 和对应 target_id；cost 是一次性预付费用。
+输出一个JSON对象，例如：
+{"action":"develop","target_id":null,"reason":"立项开发新产品"}
+生产主线：develop立项 → design需求与设计 → prepare_data数据准备 → build训练集成。
+工作包包含多个每周推进的子步骤，占用一个团队，同一产品不能同时开展冲突工作。
+构建失败可以重试；cancel_work取消在途工作但不退还已投入费用。
+技术就绪后可test测风险、fix修复、review合规审阅、pilot灰度试用，或直接release。
+测试只产生带版本的信号，不会消除风险；修复或整改后旧测试和审查失效。
+测试、审查和灰度是经营选择，不是系统强制的发布条件。不能宣布产品安全或合规。
+monitor分析投诉；suspend暂停、resume恢复、withdraw永久撤回。
+upgrade创建同产品线的新版本，旧版继续经营；release替代旧版，rollback恢复前版。
+remediate包含诊断与实施，可能失败；实施完成还需submit_remediation申请独立验收。
+learn包含复盘和培训，可能失败；生效制度会影响后续发布前测试选择。
+不能修改事实或宣布行动成功。每周有8单位运营成本，灰度使用量受限。
 reason用简短中文解释判断，不要输出隐藏思考过程。
 """
 
@@ -38,40 +42,95 @@ class Agent(Protocol):
 class RuleAgent:
     def decide(self, observation: dict) -> Decision:
         company = observation["company"]
-        profile = company["profile"]
-        tasks = [
-            t
-            for t in observation["remediations"]
-            if t["status"] in {"pending", "failed", "overdue"}
-        ]
-        drafts = [p for p in observation["products"] if p["status"] == "development"]
-        if tasks and company["cash"] >= 30:
-            proposal = Proposal(
-                action="remediate", target_id=tasks[0]["id"], reason="处理监管整改任务"
+        choices = observation["available_actions"]
+        products = observation["products"]
+        works = observation.get("work_items", [])
+        cautious = company["profile"]["compliance_willingness"] >= 0.7
+        selected = None
+
+        def choose(action, target=None):
+            return next(
+                (
+                    c
+                    for c in choices
+                    if c["action"] == action and (target is None or c["target_id"] == target)
+                ),
+                None,
             )
-        elif (
+
+        # Submission has priority so implementation does not masquerade as closure.
+        selected = choose("submit_remediation")
+        if not selected and (
             observation.get("learning_enabled", True)
             and observation["cases"]
             and company["policy_version"] == 0
             and not observation["learning_pending"]
-            and company["cash"] >= 25
         ):
-            proposal = Proposal(action="learn", reason="从案件经历提出流程改进并投入实施")
-        elif drafts:
-            product = drafts[0]
-            if profile["compliance_willingness"] >= 0.7 and product["test_signal"] is None:
-                proposal = Proposal(action="test", target_id=product["id"], reason="发布前投入测试")
+            selected = choose("learn")
+        if not selected:
+            selected = choose("remediate")
+        for product in products:
+            if selected or product["status"] not in {"development", "pilot"}:
+                continue
+            pid = product["id"]
+            phase_action = {"concept": "design", "designed": "prepare_data", "data_ready": "build"}
+            if product["phase"] in phase_action:
+                selected = choose(phase_action[product["phase"]], pid)
+                continue
+            if (cautious or company["policy_version"] > 0) and product["test_signal"] is None:
+                selected = choose("test", pid)
+            elif (
+                cautious
+                and (product["test_signal"] or 0) > 0.4
+                and not any(w["target_id"] == pid and w["action"] == "fix" for w in works)
+            ):
+                selected = choose("fix", pid)
+            elif cautious and product["review_revision"] != product["revision"]:
+                selected = choose("review", pid)
+            elif cautious and product["status"] == "development":
+                selected = choose("pilot", pid)
             else:
-                proposal = Proposal(
-                    action="release", target_id=product["id"], reason="发布产品参与市场"
-                )
-        elif not observation["products"] or observation["week"] % 12 == 1:
-            proposal = Proposal(action="develop", reason="投资开发下一版本")
-        else:
-            proposal = Proposal(action="wait", reason="维持运营，观察市场反馈")
-        if company["cash"] < COSTS[proposal.action]:
-            proposal = Proposal(action="wait", reason="资源不足，暂缓投入")
-        return Decision(proposal, {"provider": "rules", "policy_version": "rules-v1"})
+                selected = choose("release", pid)
+        if not selected and not any(
+            p["status"] not in {"withdrawn", "superseded"} for p in products
+        ):
+            selected = choose("develop")
+        if not selected and observation["week"] % 20 == 1:
+            selected = choose("upgrade")
+        if not selected:
+            for product in products:
+                if product["status"] in {"released", "pilot"} and (
+                    product["monitoring_week"] is None
+                    or observation["week"] - product["monitoring_week"] >= 8
+                ):
+                    selected = choose("monitor", product["id"])
+                    if selected:
+                        break
+        if not selected:
+            selected = choose("wait")
+        reasons = {
+            "develop": "立项开发产品",
+            "design": "明确需求与技术方案",
+            "prepare_data": "准备训练数据并记录来源",
+            "build": "训练模型并集成可运行服务",
+            "test": "获得当前修订版的风险测试信号",
+            "fix": "根据测试发现投入修复",
+            "review": "整理材料并形成发布建议",
+            "pilot": "先进行有限用户灰度试用",
+            "release": "技术就绪，发布产品参与市场",
+            "upgrade": "保留线上服务并开发下一版本",
+            "monitor": "分析运营投诉与用户反馈",
+            "remediate": "诊断问题并实施监管整改",
+            "submit_remediation": "提交整改材料，等待独立验收",
+            "learn": "从案件经历提出流程改进并投入培训",
+            "wait": "维持运营，等待工作完成或资源恢复",
+        }
+        proposal = Proposal(
+            action=selected["action"],
+            target_id=selected["target_id"],
+            reason=reasons[selected["action"]],
+        )
+        return Decision(proposal, {"provider": "rules", "policy_version": "rules-v2-workflows"})
 
 
 class DeepSeekAgent:

@@ -1,6 +1,8 @@
 # AI 合规小镇 · 像素可视化与后端 MVP
 
-根据 [overall.md](overall.md) 实现的 Python 模块化单体后端，内置浏览器像素小镇界面。三类企业经营一个简化的 AI 内容助手产品场景，跑通“开发/测试/发布 → 使用与投诉 → 调查与决定 → 整改 → 组织学习”。企业可以并行拥有多个产品和案件；投诉不等于违法，整改与学习均可能失败。
+根据 [overall.md](overall.md) 实现的 Python 模块化单体后端，内置浏览器像素小镇界面。三类企业经营一个简化的 AI 内容助手产品场景，实现“立项 → 需求设计 → 数据准备 → 训练集成 → 测试/修复/审阅 → 灰度/发布 → 运营反馈 → 调查与整改验收 → 组织学习”。企业可以并行拥有多个产品和案件；投诉不等于违法，整改与学习均可能失败。
+
+工作流已扩展为有耗时、负责人、材料与团队容量的工作包，支持版本升级、暂停、恢复、回滚及撤回。完整设计、参数和改动见 [企业生产与业务工作流改动说明](docs/workflow-enhancement.md)。
 
 **HopSpec 仅占位。** `off / observe / advise / gate` 可以记录配置，但有效模式始终为 `off`，不拦截、不建议、不增加治理成本。当前结果不能用来比较 HopSpec 的效果。
 
@@ -42,7 +44,7 @@ uv run ai-town serve
 快速验证全部机制，不调用模型：
 
 ```bash
-uv run ai-town run --strategy rules --weeks 16 --decision-interval 1 --output data/mvp-rules.json
+uv run ai-town run --strategy rules --weeks 32 --decision-interval 1 --output data/mvp-rules.json
 ```
 
 使用 DeepSeek 真实决策：
@@ -53,7 +55,7 @@ uv run ai-town run --strategy deepseek --weeks 8 --decision-interval 2 --output 
 
 默认模型为 `deepseek-chat`，可在 `.env` 配置 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT`。接入使用官方 [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [JSON Output](https://api-docs.deepseek.com/guides/json_mode/)，模型输出再经 Pydantic 校验。每次最多尝试两次；鉴权、余额等不可恢复的 HTTP 错误不重试。失败会保存审计记录，并作为“技术性跳过”执行 `wait`，不会悄悄换成规则决策。CLI 检测到模型失败会在保存结果后以非零状态退出。
 
-默认每 4 周决策一次，待处理整改触发额外决策；市场和监管每周推进。`--weeks 260` 可以运行五年窗口，规则策略适合先检查长期状态与参数。
+默认每 4 周做常规决策；等待下一阶段的研发/灰度产品，以及待实施或待提交验收的整改触发额外决策。工作包子步骤、市场和监管每周推进。正常生产需要多个仿真周，观察完整闭环建议至少运行 32 周。`--weeks 260` 可以运行五年窗口，规则策略适合先检查长期状态与参数。
 
 自定义实验使用 JSON 场景，`--config` 优先于其他场景参数：
 
@@ -115,7 +117,8 @@ src/ai_town/
   observations.py 企业观察白名单
   market.py        竞争需求分配、使用/损害/投诉数值模型
   regulator.py     根据已获取证据作出简化监管决定
-  workflows.py     所属权限、资源条件和行动状态校验
+  workflows.py     工作包定义、阶段转移、权限/资源校验、可执行动作
+  production.py    生产步骤、材料、版本切换、取消与整改验收（由内核调用）
   governance.py    HopSpec 前/后/持续检查占位适配器
   memory.py        来源可追踪的经历、教训、制度记录及近期检索
   evaluation.py    损害、投诉、监管、整改、经营和能力指标
@@ -148,4 +151,4 @@ node --test tests/test_web_*.mjs
 
 测试覆盖：正常闭环、无真实损害的噪声投诉、证据不足结案、调查容量、整改失败/逾期、学习延迟/失败、非法产品操作、退出记账、HopSpec 无效果占位、数据库恢复/冲突、事件不可修改、API 生命周期和模型错误记录，以及静态资源交付、历史快照隔离、事件分页、历史视图不泄露未来决策、退出企业的累计指标、自定义企业事件归属和文本转义。
 
-MVP 保留的简化：仅周粒度；只以投诉生成案件；统一监管入口与固定合成规则；媒体仅公开事件报道；记忆使用近期记录；学习通过付费、延迟和成功概率落实为能力变化。真实空间行为、独立研究者、司法复审、主动抽查、完整岗位协作和 HopSpec 留待后续。参数与罚款是合成场景假设，尚未用现实数据校准，也不是欧盟 AI Act 的法律实现。
+MVP 保留的简化：仅周粒度；只以投诉生成案件；统一监管入口与固定合成规则；媒体仅公开事件报道；记忆使用近期记录；学习通过复盘、培训、成功概率落实为能力与发布前测试倾向的变化；岗位负责人目前是工作责任标签，并非独立 Agent。真实空间行为、独立研究者、司法复审、主动抽查、完整岗位协作和 HopSpec 留待后续。参数与罚款是合成场景假设，尚未用现实数据校准，也不是欧盟 AI Act 的法律实现。

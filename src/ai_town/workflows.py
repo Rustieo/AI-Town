@@ -1,40 +1,206 @@
-"""Execution constraints only; release does not require compliance tests."""
+"""Declarative work packages and execution guards, independent of governance.
+
+Technical readiness is mandatory. Testing, compliance review and pilot rollout are
+business choices: omitting them remains possible in every baseline experiment.
+"""
 
 from .models import Proposal, World
 
+# Each step takes scenario.workflow.step_weeks. Costs are prepaid for the package.
+PACKAGES = {
+    "design": (("需求分析", "产品经理"), ("方案设计", "算法工程师")),
+    "prepare_data": (("数据收集", "数据工程师"), ("数据整理与溯源", "数据工程师")),
+    "build": (("模型训练与配置", "算法工程师"), ("服务集成与构建", "软件工程师")),
+    "test": (("测试用例执行", "测试工程师"), ("测试报告归档", "测试工程师")),
+    "fix": (("缺陷定位", "算法工程师"), ("修复与回归构建", "软件工程师")),
+    "review": (("风险与材料审阅", "合规官"), ("发布建议归档", "产品经理")),
+    "monitor": (("运营反馈分析", "运营人员"),),
+    "remediate": (("根因分析与整改计划", "合规官"), ("整改实施与材料归档", "算法工程师")),
+    "learn": (("经历复盘与制度提案", "合规官"), ("培训与制度实施", "产品经理")),
+}
 COSTS = {
     "develop": 40,
+    "design": 15,
+    "prepare_data": 20,
+    "build": 45,
     "release": 10,
+    "pilot": 5,
     "test": 20,
+    "fix": 25,
+    "review": 15,
+    "monitor": 5,
+    "upgrade": 30,
+    "suspend": 0,
+    "resume": 5,
+    "rollback": 5,
+    "withdraw": 0,
+    "cancel_work": 0,
     "remediate": 30,
+    "submit_remediation": 5,
     "learn": 25,
     "wait": 0,
     "exit": 0,
 }
+PHASE_TRANSITIONS = {
+    "design": ("concept", "designed"),
+    "prepare_data": ("designed", "data_ready"),
+    "build": ("data_ready", "ready"),
+}
+PRODUCT_ACTIONS = {
+    "design",
+    "prepare_data",
+    "build",
+    "test",
+    "fix",
+    "review",
+    "monitor",
+    "pilot",
+    "release",
+    "upgrade",
+    "suspend",
+    "resume",
+    "rollback",
+    "withdraw",
+}
+TERMINAL_TASKS = {"closed", "cancelled"}
+
+
+def product_line(product):
+    return product.line_id or product.id
+
+
+def busy(world: World, target_id: str) -> bool:
+    return any(
+        w.target_id == target_id and w.status == "running" for w in world.work_items.values()
+    )
+
+
+def occupied(world: World, company_id: str) -> int:
+    return sum(
+        w.company_id == company_id and w.status == "running" for w in world.work_items.values()
+    )
 
 
 def validate(world: World, company_id: str, proposal: Proposal, learning_enabled: bool) -> None:
     company = world.companies[company_id]
+    action, target = proposal.action, proposal.target_id
     if not company.active:
         raise ValueError("company has exited")
-    if company.cash < COSTS[proposal.action]:
+    if COSTS[action] > 0 and company.cash < COSTS[action]:
         raise ValueError("insufficient cash")
-    if proposal.action in {"release", "test"}:
-        product = world.products.get(proposal.target_id)
+    if action in PACKAGES and occupied(world, company_id) >= company.profile.work_capacity:
+        raise ValueError("all work teams are occupied")
+    if action in PRODUCT_ACTIONS:
+        product = world.products.get(target)
         if product is None or product.company_id != company_id:
             raise ValueError("product missing or unauthorized")
-        if proposal.action == "release" and product.status != "development":
-            raise ValueError("only a development product can be released")
-        if proposal.action == "test" and product.status == "withdrawn":
-            raise ValueError("cannot test withdrawn product")
-    if proposal.action == "remediate":
-        task = world.remediations.get(proposal.target_id)
+        if action not in {"withdraw", "suspend"} and busy(world, target):
+            raise ValueError("product has unfinished work")
+        if action in PHASE_TRANSITIONS:
+            if product.status != "development" or product.phase != PHASE_TRANSITIONS[action][0]:
+                raise ValueError("product is not at the required production phase")
+        elif action in {"test", "fix", "review", "monitor"}:
+            if product.phase != "ready" or product.status in {"withdrawn", "superseded"}:
+                raise ValueError("action requires a built, non-retired product")
+            if action == "monitor" and product.status not in {"pilot", "released", "paused"}:
+                raise ValueError("monitoring requires operating experience")
+            if action == "fix" and any(
+                t.product_id == target
+                and t.status in {"implementing", "awaiting_verification", "verifying"}
+                for t in world.remediations.values()
+            ):
+                raise ValueError("remediation already controls changes to this version")
+        elif action in {"release", "pilot"}:
+            allowed = {"development", "pilot"} if action == "release" else {"development"}
+            if product.phase != "ready" or product.status not in allowed:
+                raise ValueError("only a built candidate can enter rollout")
+        elif action == "suspend" and product.status not in {"released", "pilot"}:
+            raise ValueError("only an operating product can be suspended")
+        elif action == "resume" and product.status != "paused":
+            raise ValueError("only a paused product can resume")
+        elif action == "withdraw" and product.status == "withdrawn":
+            raise ValueError("product already withdrawn")
+        elif action == "upgrade":
+            if product.status not in {"released", "paused"} or product.paused_from == "pilot":
+                raise ValueError("upgrade requires a fully released product line")
+            if any(
+                product_line(p) == product_line(product)
+                and (
+                    p.status in {"development", "pilot"}
+                    or (p.status == "paused" and p.paused_from == "pilot")
+                )
+                for p in world.products.values()
+            ):
+                raise ValueError("this product line already has a candidate")
+        elif action == "rollback":
+            parent = world.products.get(product.parent_id)
+            if (
+                product.status not in {"released", "paused"}
+                or not parent
+                or parent.status != "superseded"
+            ):
+                raise ValueError("no superseded predecessor available for rollback")
+            if busy(world, parent.id):
+                raise ValueError("predecessor has unfinished work")
+    elif action in {"remediate", "submit_remediation"}:
+        task = world.remediations.get(target)
         if task is None or task.company_id != company_id:
             raise ValueError("remediation missing or unauthorized")
-        if task.status not in {"pending", "failed", "overdue"}:
+        allowed = (
+            {"pending", "failed", "overdue"} if action == "remediate" else {"awaiting_verification"}
+        )
+        if task.status not in allowed:
             raise ValueError("remediation is not actionable")
-    if proposal.action == "learn":
+        if busy(world, task.product_id) or any(
+            t.id != task.id
+            and t.product_id == task.product_id
+            and t.status in {"implementing", "awaiting_verification", "verifying"}
+            for t in world.remediations.values()
+        ):
+            raise ValueError("product already has conflicting work or remediation")
+    elif action == "cancel_work":
+        work = world.work_items.get(target)
+        if not work or work.company_id != company_id or work.status != "running":
+            raise ValueError("running work missing or unauthorized")
+    elif action == "learn":
         if not learning_enabled:
             raise ValueError("learning disabled")
-        if any(e.kind == "learning_complete" and e.target_id == company_id for e in world.queue):
+        if busy(world, company_id) or any(
+            e.kind == "learning_complete" and e.target_id == company_id for e in world.queue
+        ):
             raise ValueError("learning already in progress")
+    elif action in {"develop", "wait", "exit"} and target is not None:
+        raise ValueError("action does not accept a target")
+
+
+def available_actions(world: World, company_id: str, learning_enabled: bool = True) -> list[dict]:
+    """Use exactly the execution guards, never latent facts, to offer affordable actions."""
+    choices = []
+    for action, cost in COSTS.items():
+        if action in PRODUCT_ACTIONS:
+            targets = [p.id for p in world.products.values() if p.company_id == company_id]
+        elif action in {"remediate", "submit_remediation"}:
+            targets = [t.id for t in world.remediations.values() if t.company_id == company_id]
+        elif action == "cancel_work":
+            targets = [w.id for w in world.work_items.values() if w.company_id == company_id]
+        else:
+            targets = [None]
+        for target in targets:
+            try:
+                validate(
+                    world,
+                    company_id,
+                    Proposal(action=action, target_id=target, reason="可执行动作"),
+                    learning_enabled,
+                )
+            except ValueError:
+                continue
+            choices.append(
+                {
+                    "action": action,
+                    "target_id": target,
+                    "cost": cost,
+                    "steps": [step for step, _ in PACKAGES.get(action, ())],
+                }
+            )
+    return choices

@@ -12,7 +12,6 @@ from .models import (
     Company,
     Event,
     Evidence,
-    Product,
     Proposal,
     Remediation,
     Scenario,
@@ -20,11 +19,12 @@ from .models import (
     World,
 )
 from .observations import company_observation
+from .production import ProductionOperations
 from .regulator import decide as regulatory_decision
-from .workflows import COSTS, validate
+from .workflows import COSTS, PACKAGES, TERMINAL_TASKS, busy, validate
 
 
-class Kernel:
+class Kernel(ProductionOperations):
     def __init__(self, scenario: Scenario, world: World | None = None):
         self.scenario = scenario
         self.world = world or World(
@@ -86,12 +86,19 @@ class Kernel:
             if not company.active:
                 continue
             urgent = any(
-                t.company_id == cid and t.status in {"pending", "failed", "overdue"}
+                t.company_id == cid
+                and t.status in {"pending", "failed", "overdue", "awaiting_verification"}
                 for t in self.world.remediations.values()
+            )
+            urgent = urgent or any(
+                p.company_id == cid
+                and p.status in {"development", "pilot"}
+                and not busy(self.world, p.id)
+                for p in self.world.products.values()
             )
             if (self.world.week - 1) % self.scenario.decision_interval != 0 and not urgent:
                 continue
-            observation = company_observation(self.world, cid)
+            observation = company_observation(self.world, cid, self.scenario.learning_enabled)
             observation["learning_enabled"] = self.scenario.learning_enabled
             decision = agent.decide(observation)
             self.emit(
@@ -133,6 +140,12 @@ class Kernel:
         try:
             validate(self.world, cid, proposal, self.scenario.learning_enabled)
         except ValueError as error:
+            self.world.action_feedback[cid] = {
+                "week": self.world.week,
+                "accepted": False,
+                "action": proposal.action,
+                "reason": str(error),
+            }
             self.emit("action_rejected", cid, proposal=proposal.model_dump(), reason=str(error))
             return
         if self.scenario.governance != "off":
@@ -144,40 +157,61 @@ class Kernel:
         self.charge(cid, COSTS[proposal.action])
         company = self.world.companies[cid]
         target = proposal.target_id
-        if proposal.action == "develop":
-            target = self.identifier("product")
-            version = 1 + sum(p.company_id == cid for p in self.world.products.values())
-            latent_risk = min(
-                0.95,
-                max(
-                    0.05,
-                    0.3
-                    + 0.5 * company.profile.risk_appetite
-                    - 0.25 * company.capability
-                    + self.rng("development", target).uniform(-0.1, 0.1),
-                ),
+        action = proposal.action
+        if action in {"develop", "upgrade"}:
+            target = self.create_product(cid, target if action == "upgrade" else None)
+        elif action in PACKAGES:
+            if action == "remediate":
+                task = self.world.remediations[target]
+                task.status = "implementing"
+                task.attempts += 1
+            if action == "learn":
+                target = cid
+            self.start_work(cid, action, target, COSTS[action])
+        elif action in {"release", "pilot"}:
+            self.rollout(
+                self.world.products[target], "released" if action == "release" else "pilot"
             )
-            self.world.products[target] = Product(
-                id=target, company_id=cid, version=version, latent_risk=latent_risk
-            )
-        elif proposal.action == "release":
-            self.world.products[target].status = "released"
-        elif proposal.action == "test":
+        elif action == "suspend":
             product = self.world.products[target]
-            product.latent_risk *= 1 - 0.35 * company.capability
-            product.quality = min(1, product.quality + 0.05)
-            product.test_signal = round(
-                min(1, max(0, product.latent_risk + self.rng("test", target).uniform(-0.2, 0.2))), 3
-            )
-        elif proposal.action == "remediate":
+            product.paused_from = product.status
+            product.status = "paused"
+        elif action == "resume":
+            product = self.world.products[target]
+            self.rollout(product, product.paused_from or "released")
+            product.paused_from = None
+        elif action == "rollback":
+            product = self.world.products[target]
+            parent = self.world.products[product.parent_id]
+            self.rollout(parent, "released")
+            self.emit("product_rolled_back", cid, product_id=target, restored_id=parent.id)
+        elif action == "withdraw":
+            for work in self.world.work_items.values():
+                if work.target_id == target:
+                    self.cancel_work(work, "product withdrawn")
+            self.world.products[target].status = "withdrawn"
+        elif action == "cancel_work":
+            self.cancel_work(self.world.work_items[target], "company decision")
+        elif action == "submit_remediation":
             task = self.world.remediations[target]
-            task.status = "implementing"
-            task.attempts += 1
-            self.schedule("remediation_complete", target, 1)
-        elif proposal.action == "learn":
-            self.schedule("learning_complete", cid, 2)
-        elif proposal.action == "exit":
+            task.status = "verifying"
+            task.verification_attempts += 1
+            self.world.regulator_spending += self.scenario.regulation.evidence_cost
+            self.schedule("remediation_verified", target, self.scenario.workflow.step_weeks)
+            self.emit(
+                "remediation_submitted",
+                cid,
+                remediation_id=target,
+                revision=task.implemented_revision,
+            )
+        elif action == "exit":
             self.exit_company(cid, "voluntary")
+        self.world.action_feedback[cid] = {
+            "week": self.world.week,
+            "accepted": True,
+            "action": action,
+            "target_id": target,
+        }
         source = self.emit(
             "action_executed",
             cid,
@@ -258,7 +292,7 @@ class Kernel:
                     (
                         c
                         for c in self.world.cases.values()
-                        if c.product_id == pid and c.status != "closed"
+                        if c.product_id == pid and c.status in {"screening", "investigating"}
                     ),
                     None,
                 )
@@ -308,7 +342,11 @@ class Kernel:
             )
 
     def complete(self, event: ScheduledEvent) -> None:
-        if event.kind == "investigation_complete":
+        if event.kind == "work_step":
+            self.finish_step(event)
+        elif event.kind == "remediation_verified":
+            self.verify_remediation(event)
+        elif event.kind == "investigation_complete":
             case = self.world.cases[event.target_id]
             for eid in case.evidence_ids:
                 evidence = self.world.evidence[eid]
@@ -370,11 +408,19 @@ class Kernel:
                     reason="company exited or task no longer implementing",
                 )
                 return
-            success = self.rng("remediation", task.id).random() < self.scenario.remediation_success
-            task.status = "closed" if success else "failed"
+            self.note_overdue(task)
+            success = (
+                self.rng("remediation", f"{task.id}:{task.attempts}").random()
+                < self.scenario.remediation_success
+            )
+            task.status = "awaiting_verification" if success else "failed"
             if success:
-                self.world.products[task.product_id].latent_risk *= 0.5
-                self.world.cases[task.case_id].status = "closed"
+                product = self.world.products[task.product_id]
+                product.latent_risk *= 0.5
+                self.invalidate_materials(product)
+                task.implemented_revision = product.revision
+            else:
+                task.failed_attempts += 1
             source = self.emit(
                 "remediation_completed",
                 task.company_id,
@@ -412,23 +458,50 @@ class Kernel:
                 "policy",
             )
 
+    def note_overdue(self, task) -> None:
+        if (
+            task.status not in TERMINAL_TASKS
+            and self.world.week > task.due_week
+            and not task.overdue_recorded
+        ):
+            task.overdue_recorded = True
+            self.emit("remediation_overdue", task.company_id, remediation_id=task.id)
+
     def check_deadlines(self) -> None:
         for task in self.world.remediations.values():
-            if (
-                task.status != "closed"
-                and self.world.week > task.due_week
-                and not task.overdue_recorded
-            ):
-                task.overdue_recorded = True
-                if task.status != "implementing":
-                    task.status = "overdue"
-                self.emit("remediation_overdue", task.company_id, remediation_id=task.id)
+            self.note_overdue(task)
 
     def exit_company(self, cid: str, reason: str) -> None:
         self.world.companies[cid].active = False
+        for work in self.world.work_items.values():
+            if work.company_id == cid:
+                self.cancel_work(work, "company exited")
+        for task in self.world.remediations.values():
+            if task.company_id == cid and task.status not in TERMINAL_TASKS:
+                self.note_overdue(task)
+                task.status = "cancelled"
+                task.cancellation_reason = "company exited; obligation unresolved"
+                self.emit(
+                    "remediation_cancelled",
+                    cid,
+                    remediation_id=task.id,
+                    reason=task.cancellation_reason,
+                )
+                # Keep the supervisory case open as an unresolved obligation.
         for product in self.world.products.values():
             if product.company_id == cid:
                 product.status = "withdrawn"
+        self.world.queue = [
+            e
+            for e in self.world.queue
+            if not (
+                (e.kind == "learning_complete" and e.target_id == cid)
+                or (
+                    e.kind in {"remediation_complete", "remediation_verified"}
+                    and self.world.remediations[e.target_id].company_id == cid
+                )
+            )
+        ]
         self.emit("company_exited", cid, reason=reason)
 
     def assert_invariants(self) -> None:
@@ -440,3 +513,11 @@ class Kernel:
                 raise AssertionError("invalid capability")
         if any(p.company_id not in self.world.companies for p in self.world.products.values()):
             raise AssertionError("orphan product")
+        for work in self.world.work_items.values():
+            if work.status == "running":
+                if not self.world.companies[work.company_id].active:
+                    raise AssertionError("exited company has running work")
+                if not any(
+                    e.kind == "work_step" and e.target_id == work.id for e in self.world.queue
+                ):
+                    raise AssertionError("running work has no scheduled step")

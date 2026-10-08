@@ -25,7 +25,24 @@ def metrics(world: World) -> dict:
             }
         )
     tasks = list(world.remediations.values())
+    work = list(world.work_items.values())
     return {
+        "work_in_progress": sum(w.status == "running" for w in work),
+        "work_completed": sum(w.status == "completed" for w in work),
+        "work_failed": sum(w.status == "failed" for w in work),
+        "work_cancelled": sum(w.status == "cancelled" for w in work),
+        "work_package_spending": sum(w.cost for w in work),
+        "released_versions": sum(p.released_week is not None for p in world.products.values()),
+        "release_lead_times": [
+            p.released_week - p.created_week
+            for p in world.products.values()
+            if p.released_week is not None
+        ],
+        "remediations_awaiting_verification": sum(
+            t.status in {"awaiting_verification", "verifying"} for t in tasks
+        ),
+        "remediations_overdue": sum(t.overdue_recorded for t in tasks),
+        "remediations_cancelled": sum(t.status == "cancelled" for t in tasks),
         "week": world.week,
         "companies": companies,
         "total_uses": total_uses,
@@ -39,9 +56,7 @@ def metrics(world: World) -> dict:
         "case_backlog": sum(c.status == "screening" for c in world.cases.values()),
         "remediations": len(tasks),
         "remediations_closed": sum(t.status == "closed" for t in tasks),
-        "remediation_failed_attempts": sum(
-            max(0, t.attempts - (t.status in {"closed", "implementing"})) for t in tasks
-        ),
+        "remediation_failed_attempts": sum(t.failed_attempts for t in tasks),
         "regulator_spending": world.regulator_spending,
         "governance_effective_mode": "off",
         "governance_implemented": False,

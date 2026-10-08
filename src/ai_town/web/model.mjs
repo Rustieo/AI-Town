@@ -1,6 +1,20 @@
 // Pure presentation adapters. The simulation remains the source of truth.
 export const ACTIONS = {
-  develop: "研发产品",
+  develop: "产品立项",
+  design: "需求与设计",
+  prepare_data: "数据准备",
+  build: "训练与集成",
+  fix: "缺陷修复",
+  review: "合规审阅",
+  pilot: "灰度发布",
+  monitor: "运营监测",
+  upgrade: "版本升级",
+  suspend: "暂停服务",
+  resume: "恢复服务",
+  rollback: "回滚版本",
+  withdraw: "撤回产品",
+  cancel_work: "取消工作",
+  submit_remediation: "提交整改验收",
   release: "发布产品",
   test: "测试产品",
   remediate: "实施整改",
@@ -19,6 +33,14 @@ export const STATUS = {
   paused: "已暂停",
   completed: "已完成",
   development: "研发中",
+  concept: "待需求设计",
+  designed: "待数据准备",
+  data_ready: "待训练集成",
+  pilot: "灰度运行",
+  superseded: "已被替代",
+  awaiting_verification: "待提交验收",
+  verifying: "验收中",
+  cancelled: "已取消",
   released: "已发布",
   withdrawn: "已撤回",
   screening: "待调查",
@@ -92,6 +114,41 @@ export function describeEvent(event, world) {
     label = "企业动态",
     icon = "↗";
   switch (event.kind) {
+    case "work_started":
+      text = `${ACTIONS[d.action]} · ${d.step}，负责人：${d.owner}，预计 W${d.due_week} 完成当前步骤`;
+      label = "开工";
+      break;
+    case "work_step_completed":
+      text = `${d.target_id} · ${d.step}完成，负责人：${d.owner}`;
+      label = "生产";
+      break;
+    case "work_completed":
+      text = `${d.target_id} · ${ACTIONS[d.action]}${d.success ? "完成" : "失败，可重新投入"}`;
+      label = "工作结果";
+      break;
+    case "work_cancelled":
+      text = `${d.target_id} · ${ACTIONS[d.action]}已取消，历史投入保留`;
+      label = "取消";
+      break;
+    case "product_rollout":
+      text = `${d.product_id} · ${STATUS[d.status]}，修订 r${d.revision}，${d.tested ? "已有测试" : "未测试"}，${d.reviewed ? "已审阅" : "未审阅"}`;
+      label = "发布";
+      break;
+    case "product_replaced":
+      text = `${d.product_id} 被 ${d.replacement_id} 替代`;
+      label = "版本";
+      break;
+    case "product_rolled_back":
+      text = `${d.product_id} 回滚至 ${d.restored_id}`;
+      label = "回滚";
+      break;
+    case "remediation_submitted":
+    case "remediation_verified":
+    case "remediation_cancelled":
+      text = `${d.remediation_id} · ${event.kind === "remediation_submitted" ? "已提交验收" : event.kind === "remediation_cancelled" ? "企业退出，整改未完成" : d.success ? "验收通过" : "验收退回，需重新实施"}`;
+      category = "regulation";
+      label = "整改验收";
+      break;
     case "decision":
       text = d.audit?.technical_failure
         ? `模型调用失败，本周技术性跳过：${d.proposal.reason}`
@@ -143,7 +200,7 @@ export function describeEvent(event, world) {
       icon = "⚒";
       break;
     case "remediation_completed":
-      text = `${d.remediation_id} 第 ${d.attempt} 次整改${d.success ? "成功" : "失败"}`;
+      text = `${d.remediation_id} 第 ${d.attempt} 次整改实施${d.success ? "完成，待提交验收" : "失败"}`;
       category = "regulation";
       label = "整改";
       icon = "↻";
@@ -209,6 +266,12 @@ export function companyActivity(world, events, cid) {
   }
   if (current.some((e) => e.kind === "action_rejected")) {
     return { label: "本周行动未执行", tone: "warning" };
+  }
+  const runningWork = Object.values(world.work_items ?? {}).filter(
+    (w) => w.company_id === cid && w.status === "running",
+  );
+  if (runningWork.length) {
+    return { label: `${runningWork[0].steps[runningWork[0].step_index]} · ${runningWork.length} 项在途`, tone: "active" };
   }
   if (
     Object.values(world.remediations).some(
