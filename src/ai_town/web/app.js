@@ -1,0 +1,739 @@
+import { TownMap } from "./map.js";
+import {
+  ACTIONS,
+  KINDS,
+  STATUS,
+  escapeHTML as esc,
+  number,
+  percent,
+  avatar,
+  latestDecision,
+  summarize,
+  visibleEvents,
+} from "./model.mjs";
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  run: null,
+  world: null,
+  latestWeek: 0,
+  events: [],
+  seen: new Set(),
+  selected: null,
+  tab: "products",
+  playing: false,
+  playMode: "live",
+  busy: false,
+  history: false,
+  session: 0,
+  view: 0,
+  viewPending: false,
+  pauseVersion: 0,
+  source: null,
+  timer: null,
+  refreshTimer: null,
+  refreshing: false,
+  refreshAgain: false,
+  stopping: false,
+};
+let toastTimer;
+function toast(message, error = false) {
+  $("toast").textContent = message;
+  $("toast").classList.toggle("error", error);
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(
+    () => ($("toast").hidden = true),
+    error ? 9000 : 4200,
+  );
+}
+function connection(message, mode = "connected") {
+  $("connection-text").textContent = message;
+  $("connection-dot").className = mode;
+}
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { "Content-Type": "application/json", ...options.headers },
+  });
+  if (!response.ok) {
+    let body;
+    try {
+      body = await response.json();
+    } catch {
+      body = { detail: `请求失败 (${response.status})` };
+    }
+    const detail =
+      typeof body.detail === "string"
+        ? body.detail
+        : JSON.stringify(body.detail);
+    const error = new Error(detail);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+const post = (path, data = {}) =>
+  api(path, { method: "POST", body: JSON.stringify(data) });
+function safe(fn) {
+  return (...args) =>
+    Promise.resolve()
+      .then(() => fn(...args))
+      .catch((error) => {
+        stopAuto();
+        toast(error.message || "连接失败，请检查本地服务。", true);
+      });
+}
+function saveSelection(id) {
+  try {
+    localStorage.setItem("ai-town-run", id);
+  } catch {
+    /* Storage may be disabled by the browser. */
+  }
+}
+function savedSelection() {
+  try {
+    return localStorage.getItem("ai-town-run");
+  } catch {
+    return null;
+  }
+}
+const map = new TownMap($("town"), select);
+
+function select(id) {
+  state.selected = id;
+  $("entity-select").value = id;
+  renderCompanies();
+  renderInspector();
+  map.selected = id;
+}
+function addEvents(events) {
+  for (const e of events) {
+    if (!state.seen.has(e.sequence)) {
+      state.events.push(e);
+      state.seen.add(e.sequence);
+    }
+  }
+  state.events.sort((a, b) => a.sequence - b.sequence);
+}
+async function allEvents(id) {
+  let events = [],
+    after = 0;
+  while (true) {
+    const batch = await api(`/runs/${id}/events?after=${after}&limit=1000`);
+    events.push(...batch);
+    if (batch.length < 1000) return events;
+    after = batch.at(-1).sequence;
+  }
+}
+function stopAuto() {
+  state.playing = false;
+  clearTimeout(state.timer);
+  state.timer = null;
+  renderControls();
+}
+async function loadRun(id) {
+  stopAuto();
+  state.source?.close();
+  clearTimeout(state.refreshTimer);
+  state.refreshAgain = false;
+  state.refreshing = false;
+  const session = ++state.session;
+  state.view++;
+  state.viewPending = false;
+  state.busy = true;
+  renderControls();
+  connection("正在载入实验", "");
+  try {
+    const [run, world, events] = await Promise.all([
+      api(`/runs/${id}`),
+      api(`/runs/${id}/state`),
+      allEvents(id),
+    ]);
+    if (session !== state.session) return;
+    state.run = run;
+    state.world = world;
+    state.latestWeek = world.week;
+    state.events = [];
+    state.seen = new Set();
+    addEvents(events);
+    state.history = false;
+    state.selected = Object.keys(world.companies)[0] ?? null;
+    state.tab = "products";
+    state.busy = false;
+    saveSelection(id);
+    render(true);
+    subscribe(session);
+    connection(
+      run.status === "completed" ? "完整轨迹已载入" : "已连接本地小镇",
+    );
+  } catch (error) {
+    if (session === state.session && state.run) subscribe(session);
+    throw error;
+  } finally {
+    if (session === state.session) {
+      state.busy = false;
+      renderControls();
+    }
+  }
+}
+function subscribe(session) {
+  if (state.run.status === "completed") return;
+  const source = new EventSource(
+    `/runs/${state.run.id}/stream?after=${state.events.at(-1)?.sequence ?? 0}`,
+  );
+  state.source = source;
+  source.onopen = () => {
+    if (session === state.session) connection("实时事件已连接");
+  };
+  source.onmessage = (event) => {
+    if (session !== state.session) return;
+    try {
+      const e = JSON.parse(event.data);
+      addEvents([e]);
+      if (e.kind === "week_completed") queueRefresh();
+    } catch {
+      connection("事件解析失败", "error");
+    }
+  };
+  source.addEventListener("end", () => {
+    source.close();
+    if (session === state.session) {
+      connection("完整轨迹已载入");
+      queueRefresh();
+    }
+  });
+  source.onerror = () => {
+    if (session === state.session) connection("事件流重连中", "error");
+  };
+}
+function queueRefresh() {
+  clearTimeout(state.refreshTimer);
+  state.refreshTimer = setTimeout(() => safe(refresh)(), 120);
+}
+async function refresh() {
+  if (!state.run) return;
+  if (state.refreshing) {
+    state.refreshAgain = true;
+    return;
+  }
+  state.refreshing = true;
+  const session = state.session,
+    view = state.view,
+    id = state.run.id;
+  try {
+    const [run, world] = await Promise.all([
+      api(`/runs/${id}`),
+      api(`/runs/${id}/state`),
+    ]);
+    if (session !== state.session) return;
+    state.run = run;
+    state.latestWeek = world.week;
+    if (!state.history && !state.viewPending && view === state.view)
+      state.world = world;
+    render();
+  } finally {
+    if (session === state.session) {
+      state.refreshing = false;
+      if (state.refreshAgain) {
+        state.refreshAgain = false;
+        queueRefresh();
+      }
+    }
+  }
+}
+async function showWeek(week) {
+  if (!state.run) return;
+  const session = state.session,
+    view = ++state.view;
+  state.viewPending = true;
+  renderControls();
+  try {
+    const world = await api(`/runs/${state.run.id}/state?week=${week}`);
+    if (session !== state.session || view !== state.view) return;
+    state.world = world;
+    state.history = week !== state.latestWeek;
+    // Snapshot changes preserve local presentation positions, even when scrubbing.
+    render();
+  } finally {
+    if (session === state.session && view === state.view) {
+      state.viewPending = false;
+      renderControls();
+    }
+  }
+}
+async function advance() {
+  if (!state.run || state.busy || state.stopping || state.viewPending) return;
+  if (state.history) {
+    await showWeek(Math.min(state.world.week + 1, state.latestWeek));
+    return;
+  }
+  if (state.run.status === "completed") return;
+  const session = state.session,
+    id = state.run.id,
+    pauseVersion = state.pauseVersion;
+  state.busy = true;
+  renderControls();
+  try {
+    if (state.run.status === "paused") {
+      state.run = await post(`/runs/${id}/resume`);
+      if (pauseVersion !== state.pauseVersion) {
+        state.run = await post(`/runs/${id}/pause`);
+        return;
+      }
+    }
+    await post(`/runs/${id}/step`, { steps: 1 });
+    if (session !== state.session) return;
+    const batch = await allNewEvents(id, state.events.at(-1)?.sequence ?? 0);
+    if (session !== state.session) return;
+    addEvents(batch);
+    await refresh();
+  } catch (error) {
+    if (!(state.pauseVersion !== pauseVersion && error.status === 409))
+      throw error;
+  } finally {
+    if (session === state.session) {
+      state.busy = false;
+      renderControls();
+    }
+  }
+}
+async function allNewEvents(id, after) {
+  let events = [];
+  while (true) {
+    const batch = await api(`/runs/${id}/events?after=${after}&limit=1000`);
+    events.push(...batch);
+    if (batch.length < 1000) return events;
+    after = batch.at(-1).sequence;
+  }
+}
+async function tick() {
+  if (!state.playing) return;
+  const session = state.session;
+  try {
+    if (state.playMode === "replay") {
+      if (state.world.week >= state.latestWeek) {
+        stopAuto();
+        toast("历史回放完成");
+        return;
+      }
+      await showWeek(state.world.week + 1);
+    } else await advance();
+    if (session !== state.session) return;
+    if (state.run.status === "completed" && state.playMode === "live") {
+      stopAuto();
+      toast("实验已完成，可以拖动时间轴回看");
+      return;
+    }
+    if (state.playing) state.timer = setTimeout(tick, Number($("speed").value));
+  } catch (error) {
+    stopAuto();
+    toast(error.message, true);
+  }
+}
+async function togglePlay() {
+  if (state.playing) {
+    const wasLive = state.playMode === "live";
+    stopAuto();
+    if (wasLive && state.run.status !== "completed") {
+      const session = state.session;
+      state.pauseVersion++;
+      state.stopping = true;
+      renderControls();
+      try {
+        const run = await post(`/runs/${state.run.id}/pause`);
+        if (session === state.session) {
+          state.run = run;
+          await refresh();
+        }
+      } finally {
+        state.stopping = false;
+        renderControls();
+      }
+    }
+    return;
+  }
+  if (
+    !state.run ||
+    state.busy ||
+    state.stopping ||
+    state.viewPending ||
+    (!state.history && state.run.status === "completed")
+  )
+    return;
+  state.playMode = state.history ? "replay" : "live";
+  state.playing = true;
+  renderControls();
+  await tick();
+}
+function renderControls() {
+  const { run, world, busy, history, playing, stopping, viewPending } = state,
+    exists = !!run && !!world,
+    done = run?.status === "completed" && !history;
+  $("play-button").disabled =
+    !exists || stopping || (!playing && (busy || done || viewPending));
+  $("play-button").textContent = playing ? "Ⅱ" : "▶";
+  $("play-button").setAttribute(
+    "aria-label",
+    playing ? "暂停" : history ? "播放历史快照" : "开始自动推进",
+  );
+  $("step-button").disabled =
+    !exists || busy || playing || done || stopping || viewPending;
+  $("step-button").textContent = busy
+    ? "正在推进…"
+    : history
+      ? "下一周快照 ↦"
+      : "前进一周 ↦";
+  $("timeline").disabled = !exists || busy || playing || stopping;
+  $("timeline").max = state.latestWeek;
+  if (!viewPending) $("timeline").value = world?.week ?? 0;
+  $("timeline-end").textContent = `W${state.latestWeek}`;
+  $("live-button").disabled =
+    !exists || !history || busy || playing || viewPending;
+  $("export-button").disabled = !exists || busy;
+  $("new-button").disabled = busy || playing || stopping;
+  $("runs-button").disabled = busy || playing || stopping;
+  $("mobile-runs-button").disabled = busy || playing || stopping;
+  $("view-badge").textContent = !exists
+    ? "等待开始"
+    : history
+      ? "历史快照"
+      : run.status === "completed"
+        ? "实验完成"
+        : "最新状态";
+  $("week-label").innerHTML =
+    `WEEK <b>${String(world?.week ?? 0).padStart(2, "0")}</b> / ${run?.config.weeks ?? 16}`;
+  const strategy =
+    run?.config.strategy === "deepseek" ? "DeepSeek 决策" : "规则决策";
+  $("playback-status").textContent = !exists
+    ? "创建实验后即可推进时间"
+    : stopping
+      ? "正在暂停并同步已提交状态…"
+      : history
+        ? `历史回放 · 第 ${world.week} 周 · ${strategy}`
+        : busy
+          ? `${strategy} · 正在计算下一周${run.config.strategy === "deepseek" ? "，请稍候" : ""}…`
+          : playing
+            ? `自动推进中 · ${strategy}`
+            : run.status === "completed"
+              ? `实验完成 · ${strategy} · 种子 ${run.config.seed}`
+              : `已暂停播放 · ${strategy} · 种子 ${run.config.seed}`;
+}
+function render(reset = false) {
+  renderControls();
+  if (!state.world) return;
+  $("empty-state").hidden = true;
+  $("run-name").textContent = state.run.config.name;
+  const metrics = summarize(state.world);
+  $("metric-companies").textContent = metrics.active;
+  $("metric-uses").textContent = number(metrics.uses);
+  $("metric-complaints").textContent = number(metrics.complaints);
+  $("metric-cases").textContent = metrics.cases;
+  $("metric-case-note").textContent = `${metrics.open} 起正在处理`;
+  renderEntities();
+  renderCompanies();
+  renderInspector();
+  renderEvents();
+  map.setState(state.world, state.events, state.selected, reset);
+}
+function renderEntities() {
+  const options = Object.values(state.world.companies)
+    .map(
+      (c) =>
+        `<option value="${esc(c.profile.id)}">${esc(c.profile.name)}</option>`,
+    )
+    .join("");
+  $("entity-select").innerHTML =
+    options +
+    '<option value="regulator">小镇监管局</option><option value="market">居民市场</option><option value="academy">学习中心</option>';
+  $("entity-select").value = state.selected;
+}
+function renderCompanies() {
+  if (!state.world) return;
+  const companies = Object.values(state.world.companies);
+  $("company-count").textContent = String(companies.length).padStart(2, "0");
+  $("company-list").innerHTML = companies
+    .map(
+      (c, i) =>
+        `<button class="company-item ${state.selected === c.profile.id ? "selected" : ""}" data-company="${esc(c.profile.id)}" aria-pressed="${state.selected === c.profile.id}">${avatar(i)}<span><strong>${esc(c.profile.name)}</strong><small>${KINDS[c.profile.kind]}</small></span><i class="status-dot ${c.active ? "" : "off"}"></i></button>`,
+    )
+    .join("");
+}
+function renderInspector() {
+  const w = state.world,
+    c = w?.companies[state.selected];
+  if (!w) return;
+  if (!c) {
+    renderInstitution();
+    return;
+  }
+  const index = Object.keys(w.companies).indexOf(state.selected),
+    decision = latestDecision(state.events, state.selected, w.week),
+    products = Object.values(w.products).filter(
+      (p) => p.company_id === state.selected,
+    ),
+    cases = Object.values(w.cases).filter(
+      (c) => c.company_id === state.selected,
+    ),
+    tasks = Object.values(w.remediations).filter(
+      (t) => t.company_id === state.selected,
+    );
+  let records = "";
+  if (state.tab === "products")
+    records =
+      products
+        .map(
+          (p) =>
+            `<div class="detail-record"><div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div><small>v${p.version} · 质量 ${percent(p.quality)} · 测试信号 ${p.test_signal === null ? "未测试" : percent(p.test_signal)}</small></div>`,
+        )
+        .join("") || '<p class="quiet">第一款产品还在酝酿中。</p>';
+  if (state.tab === "memories")
+    records =
+      c.memories
+        .slice(-30)
+        .reverse()
+        .map(
+          (m) =>
+            `<div class="detail-record">${esc(m.text)}<small>W${m.week} · ${{ experience: "经历", lesson: "教训", policy: "制度" }[m.kind]} · ${esc(m.source_event)}</small></div>`,
+        )
+        .join("") || '<p class="quiet">还没有形成经历与记忆。</p>';
+  if (state.tab === "cases")
+    records =
+      cases
+        .slice()
+        .reverse()
+        .map(
+          (item) =>
+            `<div class="detail-record"><div class="record-head"><strong>${esc(item.id)}</strong><span>${STATUS[item.status]}</span></div><small>${item.outcome === "violation" ? "确认违规" : item.outcome === "insufficient_evidence" ? "证据不足" : "尚无决定"} · W${item.opened_week} 立案</small>${tasks
+              .filter((t) => t.case_id === item.id)
+              .map(
+                (t) =>
+                  `<div>${STATUS[t.status]} · 截止 W${t.due_week} · 尝试 ${t.attempts} 次</div>`,
+              )
+              .join("")}</div>`,
+        )
+        .join("") || '<p class="quiet">目前没有监管案件。</p>';
+  $("inspector-content").innerHTML =
+    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${decision ? `${esc(ACTIONS[decision.data.proposal.action])} · ${esc(decision.data.proposal.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : state.run.config.strategy === "deepseek" ? "由 DeepSeek 生成决策" : "由规则策略生成决策"}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div></div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button></div><div role="tabpanel">${records}</div>`;
+}
+function renderInstitution() {
+  const w = state.world,
+    kind = state.selected;
+  const institutions = {
+    regulator: {
+      name: "小镇监管局",
+      subtitle: "证据、调查与监管决定",
+      icon: "⚑",
+    },
+    market: { name: "居民市场", subtitle: "产品使用与公众反馈", icon: "▤" },
+    academy: { name: "学习中心", subtitle: "从经历到组织能力", icon: "✧" },
+  };
+  const institution = institutions[kind];
+  if (!institution) return;
+  let content = "";
+  if (kind === "regulator")
+    content =
+      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规。</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
+      Object.values(w.cases)
+        .slice()
+        .reverse()
+        .map(
+          (c) =>
+            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.outcome === "violation" ? "确认违规" : c.outcome === "insufficient_evidence" ? "证据不足" : "等待调查结果"}</small></div>`,
+        )
+        .join("");
+  if (kind === "market")
+    content =
+      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => p.status === "released").length}</strong></div></div>` +
+      w.public_reports
+        .slice(-20)
+        .reverse()
+        .map(
+          (r) =>
+            `<div class="detail-record">${esc(r.text)}<small>W${r.week} · ${esc(w.companies[r.company_id]?.profile.name ?? "公开报道")}</small></div>`,
+        )
+        .join("");
+  if (kind === "academy")
+    content =
+      `<div class="thought">${state.run.config.learning_enabled ? "企业可以付费学习，结果延迟生效且可能失败。成功学习提高能力并更新制度。" : "当前实验关闭组织学习。"}</div>` +
+      Object.values(w.companies)
+        .map(
+          (c) =>
+            `<div class="detail-record"><strong>${esc(c.profile.name)}</strong><p>合规能力 ${percent(c.capability)} · 制度 v${c.policy_version}</p></div>`,
+        )
+        .join("");
+  $("inspector-content").innerHTML =
+    `<div class="entity-header"><span class="avatar">${institution.icon}</span><div><h3>${institution.name}</h3><p>${institution.subtitle}</p></div></div>${content}`;
+}
+function renderEvents() {
+  if (!state.world) return;
+  const events = visibleEvents(
+    state.events,
+    state.world,
+    $("event-filter").value,
+  );
+  $("event-count").textContent = events.length;
+  $("event-week").textContent = `第 ${state.world.week} 周`;
+  $("events-list").innerHTML =
+    events
+      .slice(0, 200)
+      .map(
+        (e) =>
+          `<div class="event ${e.category}"><span class="event-week">W${String(e.week).padStart(2, "0")}</span><span class="event-icon">${e.icon}</span><span class="event-actor">${esc(e.actor)}</span><span class="event-text">${esc(e.text)}</span><span class="event-kind">${e.label}</span></div>`,
+      )
+      .join("") ||
+    '<p class="empty-events">本周暂无此类动态。可以推进一周，或选择其他历史快照。</p>';
+  if (events.length > 200)
+    $("events-list").insertAdjacentHTML(
+      "beforeend",
+      '<p class="quiet">仅显示最近 200 条动态，完整事件可通过导出实验查看。</p>',
+    );
+}
+async function archives() {
+  const runs = await api("/runs");
+  $("run-count").textContent = runs.length;
+  $("runs-list").innerHTML =
+    runs
+      .map(
+        (r) =>
+          `<button class="run-item" data-run="${esc(r.id)}"><div>${esc(r.name ?? "未命名实验")}<small>${esc(r.id.slice(0, 8))} · ${esc(r.created_at)} UTC</small></div><span>${STATUS[r.status]} ↗</span></button>`,
+      )
+      .join("") || '<p class="quiet">还没有实验，从「新建实验」开始吧。</p>';
+  return runs;
+}
+function openNew() {
+  $("form-error").textContent = "";
+  $("new-dialog").showModal();
+}
+$("new-button").onclick = openNew;
+$("empty-create").onclick = openNew;
+for (const button of document.querySelectorAll("[data-close]"))
+  button.onclick = () => button.closest("dialog").close();
+$("new-form").elements.strategy.onchange = (e) => {
+  $("strategy-note").textContent =
+    e.target.value === "deepseek"
+      ? "使用后端 .env 中的 DeepSeek 配置，推进时会发起付费模型请求；失败会记录并跳过该次决策。"
+      : "规则策略可重复运行，适合探索完整的合规闭环。";
+};
+$("new-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const form = new FormData(e.currentTarget);
+  $("create-button").disabled = true;
+  $("form-error").textContent = "";
+  try {
+    const run = await post("/runs", {
+      name: form.get("name"),
+      weeks: Number(form.get("weeks")),
+      seed: Number(form.get("seed")),
+      decision_interval: Number(form.get("decision_interval")),
+      strategy: form.get("strategy"),
+      learning_enabled: form.has("learning_enabled"),
+      governance: "off",
+    });
+    await loadRun(run.id);
+    $("new-dialog").close();
+    await archives();
+    toast("实验已创建，点击播放开始小镇的故事");
+  } catch (error) {
+    $("form-error").textContent = error.message;
+  } finally {
+    $("create-button").disabled = false;
+  }
+};
+$("runs-button").onclick = safe(async () => {
+  await archives();
+  $("runs-dialog").showModal();
+});
+$("runs-list").onclick = safe(async (e) => {
+  const button = e.target.closest("[data-run]");
+  if (button) {
+    $("runs-dialog").close();
+    await loadRun(button.dataset.run);
+  }
+});
+$("mobile-runs-button").onclick = $("runs-button").onclick;
+$("entity-select").onchange = (e) => select(e.target.value);
+$("company-list").onclick = (e) => {
+  const button = e.target.closest("[data-company]");
+  if (button) select(button.dataset.company);
+};
+$("inspector-content").onclick = (e) => {
+  const button = e.target.closest("[data-tab]");
+  if (button) {
+    state.tab = button.dataset.tab;
+    renderInspector();
+  }
+};
+$("play-button").onclick = safe(togglePlay);
+$("step-button").onclick = safe(advance);
+$("timeline").oninput = () => {
+  const week = Number($("timeline").value);
+  stopAuto();
+  safe(() => showWeek(week))();
+};
+$("live-button").onclick = safe(async () => {
+  stopAuto();
+  await refresh();
+  await showWeek(state.latestWeek);
+});
+$("zoom-in").onclick = () => map.setZoom(map.zoom * 1.2);
+$("zoom-out").onclick = () => map.setZoom(map.zoom / 1.2);
+$("zoom-reset").onclick = () => map.reset();
+$("event-filter").onchange = renderEvents;
+$("world-nav").onclick = () =>
+  document
+    .querySelector(".map-panel")
+    .scrollIntoView({ behavior: "smooth", block: "center" });
+$("events-nav").onclick = () =>
+  $("events-panel").scrollIntoView({ behavior: "smooth", block: "center" });
+$("export-button").onclick = safe(async () => {
+  const id = state.run.id;
+  const artifact = await api(`/runs/${id}/export`),
+    url = URL.createObjectURL(
+      new Blob([JSON.stringify(artifact, null, 2)], {
+        type: "application/json",
+      }),
+    );
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `ai-town-${id.slice(0, 8)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("已导出实验配置、状态和完整事件轨迹");
+});
+document.addEventListener("keydown", (e) => {
+  if (
+    e.target.closest("input,select,textarea,button,canvas") ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  if (e.code === "Space") {
+    e.preventDefault();
+    safe(togglePlay)();
+  }
+  if (e.key.toLowerCase() === "e")
+    $("events-panel").scrollIntoView({ behavior: "smooth" });
+});
+window.addEventListener("pagehide", () => {
+  state.source?.close();
+  stopAuto();
+  map.destroy();
+});
+async function init() {
+  try {
+    await api("/health");
+    const runs = await archives();
+    const saved = savedSelection();
+    const run = runs.find((r) => r.id === saved) ?? runs[0];
+    if (run) await loadRun(run.id);
+    else {
+      $("empty-state").hidden = false;
+      connection("已连接本地小镇");
+    }
+  } catch (error) {
+    connection("本地服务不可用", "error");
+    $("empty-state").hidden = false;
+    toast(`无法载入实验：${error.message}`, true);
+  }
+}
+init();

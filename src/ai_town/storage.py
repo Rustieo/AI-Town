@@ -74,9 +74,16 @@ class Store:
     def list_runs(self) -> list[dict]:
         with self.connect() as db:
             return [
-                dict(row)
+                {
+                    "id": row["id"],
+                    "status": row["status"],
+                    "revision": row["revision"],
+                    "created_at": row["created_at"],
+                    "name": json.loads(row["config"])["name"],
+                }
                 for row in db.execute(
-                    "SELECT id,status,revision,created_at FROM runs ORDER BY created_at DESC,id"
+                    "SELECT id,status,revision,created_at,config FROM runs "
+                    "ORDER BY created_at DESC,id"
                 )
             ]
 

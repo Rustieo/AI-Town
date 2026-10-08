@@ -1,0 +1,298 @@
+// Pure presentation adapters. The simulation remains the source of truth.
+export const ACTIONS = {
+  develop: "研发产品",
+  release: "发布产品",
+  test: "测试产品",
+  remediate: "实施整改",
+  learn: "组织学习",
+  wait: "观察市场",
+  exit: "退出经营",
+};
+export const KINDS = {
+  growth: "增长型企业",
+  compliant: "合规型企业",
+  startup: "初创企业",
+};
+export const STATUS = {
+  ready: "待推进",
+  running: "进行中",
+  paused: "已暂停",
+  completed: "已完成",
+  development: "研发中",
+  released: "已发布",
+  withdrawn: "已撤回",
+  screening: "待调查",
+  investigating: "调查中",
+  supervision: "整改监督",
+  closed: "已关闭",
+  pending: "待整改",
+  implementing: "整改中",
+  failed: "整改失败",
+  overdue: "已逾期",
+};
+export const PALETTES = [
+  { shirt: "#c17f54", dark: "#865b42", bg: "#f2e5d3", hair: "#584437" },
+  { shirt: "#829978", dark: "#4f6d53", bg: "#e5ecdc", hair: "#514a3a" },
+  { shirt: "#9a8fac", dark: "#6c607f", bg: "#ece7f0", hair: "#65533e" },
+];
+export const escapeHTML = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+export const number = (n) =>
+  new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 }).format(n ?? 0);
+export const percent = (n) => `${Math.round((n ?? 0) * 100)}%`;
+export function palette(index) {
+  return PALETTES[index % PALETTES.length];
+}
+export function avatar(index) {
+  const p = palette(index);
+  return `<span class="avatar" style="--avatar-bg:${p.bg}"><svg viewBox="0 0 16 20" shape-rendering="crispEdges" aria-hidden="true"><path fill="${p.hair}" d="M5 1h6v1h2v6H3V3h2z"/><path fill="#e5b98a" d="M5 4h7v5h-1v2H6V9H5z"/><path fill="${p.hair}" d="M4 3h8v2H8V4H5v3H4z"/><path fill="#413e36" d="M7 6h1v1H7zm4 0h1v1h-1z"/><path fill="${p.shirt}" d="M5 10h7v2h2v5H3v-5h2z"/><path fill="#e5b98a" d="M3 13h2v3H3zm9 0h2v3h-2z"/><path fill="${p.dark}" d="M5 16h3v3H5zm4 0h3v3H9z"/><path fill="#4b4b40" d="M4 19h4v1H4zm5 0h4v1H9z"/></svg></span>`;
+}
+export function companyIdFor(event, world) {
+  if (world?.companies[event.actor]) return event.actor;
+  return (
+    event.data.company_id ??
+    world?.cases[event.data.case_id]?.company_id ??
+    world?.remediations[event.data.remediation_id]?.company_id ??
+    null
+  );
+}
+export function latestDecision(events, cid, week) {
+  return events.findLast(
+    (e) => e.week <= week && e.actor === cid && e.kind === "decision",
+  );
+}
+export function summarize(world) {
+  const companies = Object.values(world.companies),
+    cases = Object.values(world.cases);
+  return {
+    active: companies.filter((c) => c.active).length,
+    uses: companies.reduce((n, c) => n + c.uses, 0),
+    complaints: companies.reduce((n, c) => n + c.complaints, 0),
+    cases: cases.length,
+    open: cases.filter((c) => c.status !== "closed").length,
+  };
+}
+export function describeEvent(event, world) {
+  const d = event.data,
+    cid = companyIdFor(event, world);
+  const actor =
+    world?.companies[event.actor]?.profile.name ??
+    { regulator: "小镇监管局", media: "公共媒体", kernel: "小镇系统" }[
+      event.actor
+    ] ??
+    event.actor;
+  let text,
+    category = "decision",
+    label = "企业动态",
+    icon = "↗";
+  switch (event.kind) {
+    case "decision":
+      text = d.audit?.technical_failure
+        ? `模型调用失败，本周技术性跳过：${d.proposal.reason}`
+        : `${ACTIONS[d.proposal.action] ?? d.proposal.action}：${d.proposal.reason}`;
+      label = "决策";
+      icon = "✦";
+      break;
+    case "action_executed":
+      text = `${ACTIONS[d.action] ?? d.action}${d.target_id ? ` · ${d.target_id}` : ""}，投入 ${number(d.cost)}`;
+      break;
+    case "action_rejected":
+      text = `行动未执行：${d.reason}`;
+      icon = "!";
+      break;
+    case "market_settled":
+      text = `${d.product_id} 获得 ${number(d.uses)} 次使用，收入 ${number(d.revenue)}，收到 ${number(d.complaints)} 起投诉`;
+      category = "market";
+      label = "市场";
+      icon = "↗";
+      break;
+    case "complaint_received":
+      text = `${d.product_id} 收到 ${number(d.reported_incidents)} 起投诉，等待证据核实`;
+      category = "market";
+      label = "投诉";
+      icon = "◎";
+      break;
+    case "case_opened":
+      text = `案件 ${d.case_id} 已立案，进入调查队列`;
+      category = "regulation";
+      label = "立案";
+      icon = "⚑";
+      break;
+    case "investigation_started":
+      text = `开始调查 ${d.case_id}，收集并核实相关证据`;
+      category = "regulation";
+      label = "调查";
+      icon = "⌕";
+      break;
+    case "regulatory_decision":
+      text = `${d.case_id}：${d.outcome === "violation" ? "确认违规" : d.outcome === "insufficient_evidence" ? "证据不足，结案" : d.outcome}`;
+      category = "regulation";
+      label = "决定";
+      icon = "⚑";
+      break;
+    case "remediation_required":
+      text = `${d.case_id} 要求整改，截止第 ${d.due_week} 周`;
+      category = "regulation";
+      label = "整改";
+      icon = "⚒";
+      break;
+    case "remediation_completed":
+      text = `${d.remediation_id} 第 ${d.attempt} 次整改${d.success ? "成功" : "失败"}`;
+      category = "regulation";
+      label = "整改";
+      icon = "↻";
+      break;
+    case "remediation_overdue":
+      text = `${d.remediation_id} 超过整改期限`;
+      category = "regulation";
+      label = "逾期";
+      icon = "!";
+      break;
+    case "learning_completed":
+      text = d.success
+        ? `组织学习完成，制度升级至 v${d.policy_version}`
+        : "本次组织学习未成功，能力未提升";
+      label = "学习";
+      icon = "✧";
+      break;
+    case "company_exited":
+      text = `企业退出经营：${d.reason === "insolvent" ? "现金耗尽" : d.reason === "voluntary" ? "主动退出" : d.reason}`;
+      label = "退出";
+      icon = "—";
+      break;
+    case "public_report":
+      text = d.report.text;
+      category = "market";
+      label = "媒体";
+      icon = "≡";
+      break;
+    default:
+      return null;
+  }
+  if (cid && event.actor !== cid) {
+    text = `${world.companies[cid]?.profile.name ?? cid} · ${text}`;
+  }
+  return { ...event, cid, actor, text, category, label, icon };
+}
+export function visibleEvents(events, world, filter = "all") {
+  return events
+    .filter((e) => e.week === world.week)
+    .map((e) => describeEvent(e, world))
+    .filter((e) => e && (filter === "all" || e.category === filter))
+    .reverse();
+}
+// Current-week executed events and outstanding tasks describe activity; proposals
+// and older decisions must not be presented as newly executed work.
+export function companyActivity(world, events, cid) {
+  const company = world.companies[cid];
+  if (!company.active) return { label: "已退出经营", tone: "muted" };
+  if (world.week === 0) return { label: "等待首次决策", tone: "muted" };
+  const current = events.filter(
+    (e) => e.week === world.week && e.actor === cid,
+  );
+  const executed = current.findLast((e) => e.kind === "action_executed");
+  if (executed && executed.data.action !== "wait") {
+    return { label: `本周 · ${ACTIONS[executed.data.action]}`, tone: "active" };
+  }
+  if (
+    current.some(
+      (e) => e.kind === "decision" && e.data.audit?.technical_failure,
+    )
+  ) {
+    return { label: "本周模型调用失败", tone: "warning" };
+  }
+  if (current.some((e) => e.kind === "action_rejected")) {
+    return { label: "本周行动未执行", tone: "warning" };
+  }
+  if (
+    Object.values(world.remediations).some(
+      (t) => t.company_id === cid && t.status === "implementing",
+    )
+  ) {
+    return { label: "整改进行中", tone: "active" };
+  }
+  if (
+    world.queue?.some(
+      (e) => e.kind === "learning_complete" && e.target_id === cid,
+    )
+  ) {
+    return { label: "组织学习进行中", tone: "active" };
+  }
+  const completion = current.findLast((e) =>
+    ["remediation_completed", "learning_completed"].includes(e.kind),
+  );
+  if (completion) {
+    const action =
+      completion.kind === "remediation_completed" ? "整改" : "学习";
+    return {
+      label: `本周${action}${completion.data.success ? "成功" : "失败"}`,
+      tone: completion.data.success ? "active" : "warning",
+    };
+  }
+  if (executed?.data.action === "wait")
+    return { label: "本周 · 观察市场", tone: "muted" };
+  return { label: "日常运营 · 无新决策", tone: "muted" };
+}
+
+// These links express recorded business events, not travel or new backend actions.
+export function exchangesFor(world, events) {
+  const exchanges = new Map();
+  for (const event of events) {
+    if (event.week !== world.week) continue;
+    const cid = companyIdFor(event, world);
+    if (!world.companies[cid]) continue;
+    let from, to, label, color;
+    if (event.kind === "action_executed" && event.data.action === "release") {
+      from = "company";
+      to = "market";
+      label = "产品发布";
+      color = "#699371";
+    } else if (event.kind === "complaint_received") {
+      from = "market";
+      to = "company";
+      label = "投诉反馈";
+      color = "#bb8a54";
+    } else if (
+      [
+        "investigation_started",
+        "regulatory_decision",
+        "remediation_required",
+      ].includes(event.kind)
+    ) {
+      from = "regulator";
+      to = "company";
+      color = "#9180a7";
+      label = {
+        investigation_started: "启动调查",
+        regulatory_decision: "监管决定",
+        remediation_required: "整改要求",
+      }[event.kind];
+    } else if (event.kind === "remediation_completed") {
+      from = "company";
+      to = "regulator";
+      label = event.data.success ? "整改成功" : "整改失败";
+      color = "#9180a7";
+    } else continue;
+    const key = `${cid}:${event.kind}:${label}`;
+    const existing = exchanges.get(key);
+    if (existing) existing.count++;
+    else
+      exchanges.set(key, {
+        key,
+        cid,
+        from,
+        to,
+        label,
+        color,
+        count: 1,
+        week: world.week,
+      });
+  }
+  return [...exchanges.values()];
+}

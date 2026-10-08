@@ -1,8 +1,10 @@
 import asyncio
 import json
+from pathlib import Path
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from .evaluation import metrics
@@ -25,6 +27,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         description="本地研究后台；state/events/export 为研究者全量视角。HopSpec 尚未实现。",
     )
     app.state.service = service
+    web_root = Path(__file__).parent / "web"
+    app.mount("/static", StaticFiles(directory=web_root), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def town_ui():
+        return FileResponse(web_root / "index.html")
 
     @app.exception_handler(KeyError)
     async def missing(request: Request, error: KeyError):
