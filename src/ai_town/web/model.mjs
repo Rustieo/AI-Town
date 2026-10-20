@@ -72,8 +72,8 @@ export function palette(index) {
   return PALETTES[index % PALETTES.length];
 }
 export function avatar(index) {
-  const p = palette(index);
-  return `<span class="avatar" style="--avatar-bg:${p.bg}"><svg viewBox="0 0 16 20" shape-rendering="crispEdges" aria-hidden="true"><path fill="${p.hair}" d="M5 1h6v1h2v6H3V3h2z"/><path fill="#e5b98a" d="M5 4h7v5h-1v2H6V9H5z"/><path fill="${p.hair}" d="M4 3h8v2H8V4H5v3H4z"/><path fill="#413e36" d="M7 6h1v1H7zm4 0h1v1h-1z"/><path fill="${p.shirt}" d="M5 10h7v2h2v5H3v-5h2z"/><path fill="#e5b98a" d="M3 13h2v3H3zm9 0h2v3h-2z"/><path fill="${p.dark}" d="M5 16h3v3H5zm4 0h3v3H9z"/><path fill="#4b4b40" d="M4 19h4v1H4zm5 0h4v1H9z"/></svg></span>`;
+  const sprite = ((index % 8) + 8) % 8;
+  return `<span class="avatar" aria-hidden="true"><span class="avatar-sprite" style="--sprite-x:${-(sprite % 4) * 96}px;--sprite-y:${-Math.floor(sprite / 4) * 128}px"></span></span>`;
 }
 export function companyIdFor(event, world) {
   if (world?.companies[event.actor]) return event.actor;
@@ -271,7 +271,10 @@ export function companyActivity(world, events, cid) {
     (w) => w.company_id === cid && w.status === "running",
   );
   if (runningWork.length) {
-    return { label: `${runningWork[0].steps[runningWork[0].step_index]} · ${runningWork.length} 项在途`, tone: "active" };
+    return {
+      label: `${runningWork[0].steps[runningWork[0].step_index]} · ${runningWork.length} 项在途`,
+      tone: "active",
+    };
   }
   if (
     Object.values(world.remediations).some(

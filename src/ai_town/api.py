@@ -32,7 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def town_ui():
-        return FileResponse(web_root / "index.html")
+        return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.exception_handler(KeyError)
     async def missing(request: Request, error: KeyError):
