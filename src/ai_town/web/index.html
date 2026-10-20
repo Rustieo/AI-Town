@@ -3,77 +3,54 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#f5f4ed" />
+    <meta name="theme-color" content="#181425" />
     <title>AI Town · 合规小镇</title>
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css" />
-    <script type="module" src="/static/app.js"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=forest-1" />
+    <script type="module" src="/static/app.js?v=forest-1"></script>
   </head>
   <body>
     <div class="shell">
-      <aside class="sidebar">
+      <header class="topbar">
         <a class="brand" href="/" aria-label="AI Town 首页"
           ><span class="brand-mark">▟</span
-          ><span>AI TOWN<small>一个正在发生的小世界</small></span></a
+          ><span>AI TOWN<small>合规小镇 · 研究沙盒</small></span></a
         >
-        <div class="section-label">WORKSPACE <span>01</span></div>
-        <button class="nav-item active" id="world-nav">
-          <span>▦</span> 小镇全景 <span class="nav-dot"></span>
-        </button>
-        <button class="nav-item" id="events-nav">
-          <span>≡</span> 事件观察 <kbd>E</kbd>
-        </button>
-        <button class="nav-item" id="runs-button">
-          <span>◷</span> 实验档案 <span id="run-count">0</span>
-        </button>
-        <div class="sidebar-rule"></div>
-        <div class="section-label">
-          小镇里的企业 <span id="company-count">—</span>
-        </div>
-        <div id="company-list" class="company-list">
-          <p class="quiet sidebar-empty">
-            创建或打开实验，<br />观察企业如何作出选择。
-          </p>
-        </div>
-        <div class="sidebar-bottom">
-          <div class="research-note">
-            <span class="research-symbol">✳</span><b>观察、决策，然后演化。</b>
-            <p>每一周，都有新的故事发生。</p>
-            <span class="small-tag">研究者全量视角</span>
-          </div>
-          <a href="/docs" target="_blank" rel="noreferrer" class="docs-link"
-            >API 文档 <span>↗</span></a
+        <nav aria-label="主要导航">
+          <button class="nav-item active" id="world-nav">小镇全景</button>
+          <button class="nav-item" id="events-nav">
+            小镇动态 <kbd>E</kbd>
+          </button>
+          <button class="nav-item" id="runs-button">
+            实验档案 <span id="run-count">0</span>
+          </button>
+        </nav>
+        <div class="topbar-actions">
+          <button id="help-button" class="icon-button" aria-label="使用帮助">
+            ?
+          </button>
+          <button
+            id="mobile-runs-button"
+            class="button mobile-only"
+            aria-label="打开实验档案"
           >
-          <div class="connection">
-            <i id="connection-dot"></i
-            ><span id="connection-text">正在连接小镇</span
-            ><span class="version">v0.1</span>
-          </div>
+            档案
+          </button>
+          <button id="export-button" class="button subtle" disabled>
+            ↓ 导出
+          </button>
+          <button id="new-button" class="button primary">＋ 新建实验</button>
         </div>
-      </aside>
+      </header>
       <main>
-        <header class="topbar">
-          <div class="breadcrumb">
-            工作空间 <span>/</span> <strong>小镇全景</strong>
-          </div>
-          <div class="topbar-actions">
-            <button
-              id="mobile-runs-button"
-              class="button mobile-only"
-              aria-label="打开实验档案"
-            >
-              ◷ 档案</button
-            ><span class="local-label">LOCAL SIMULATION</span
-            ><button id="export-button" class="button subtle" disabled>
-              ↓ 导出实验</button
-            ><button id="new-button" class="button primary">＋ 新建实验</button>
-          </div>
-        </header>
         <section class="page-heading">
-          <div>
-            <div class="eyebrow">THE COMPLIANCE SANDBOX</div>
-            <h1>欢迎来到，AI 小镇<span class="heading-dot">.</span></h1>
-            <p>看见企业的选择，观察合规如何发生。</p>
+          <div class="hero-aside">
+            <span class="eyebrow">A LIVING EXPERIMENT</span>
+            <p>每一次选择，都在改变小镇。</p>
+          </div>
+          <div class="hero-title">
+            <h1>AI Town</h1>
+            <p>观察企业的选择，探索治理与学习的演化。</p>
           </div>
           <div class="run-label">
             <i></i><span id="run-name">等待一场新的实验</span>
@@ -108,23 +85,41 @@
             </div>
           </div>
         </section>
+        <section class="residents" aria-label="小镇里的企业">
+          <div class="section-label">
+            小镇企业 <span id="company-count">—</span>
+          </div>
+          <div id="company-list" class="company-list">
+            <p class="quiet">创建或打开实验，让小镇的故事开始。</p>
+          </div>
+          <span class="residents-note">点击角色，了解它的故事 ↘</span>
+        </section>
         <div class="workspace">
           <section class="map-panel panel" aria-label="像素小镇地图">
             <div class="panel-heading">
               <h2><span class="live-dot"></span>小镇实景</h2>
               <div>
                 <span id="view-badge" class="small-tag">等待开始</span
-                ><span class="map-weather">☀ 晴 · 像素世界</span>
+                ><button
+                  id="expand-map"
+                  class="icon-button"
+                  aria-label="切换沉浸模式"
+                  aria-pressed="false"
+                  title="沉浸模式"
+                >
+                  ⛶
+                </button>
               </div>
             </div>
             <div class="map-viewport" id="map-viewport">
               <canvas
                 id="town"
                 tabindex="0"
-                aria-label="可交互小镇：拖拽平移，滚轮缩放，点击企业或角色查看详情；也可在左侧企业列表选择。"
+                aria-label="可交互小镇：拖拽平移，滚轮缩放，点击企业或角色查看详情；也可在上方企业栏选择。"
               ></canvas>
               <div class="map-coordinate">
-                AI TOWN <span> / </span> RESEARCH DISTRICT
+                <span class="live-dot"></span> 研究视图
+                <span> / </span> 像素世界
               </div>
               <div id="empty-state" class="empty-state" hidden>
                 <span class="empty-icon">⌂</span>
@@ -136,13 +131,23 @@
                   创建第一场实验 ↗
                 </button>
               </div>
+              <div id="map-loading" class="map-loading" role="status">
+                正在载入像素世界…
+              </div>
               <div class="map-legend">
-                <span><i class="legend-dot orange"></i>企业</span
+                <span><i class="legend-dot orange"></i>企业营地</span
                 ><span><i class="legend-dot purple"></i>公共机构</span
                 ><span><i class="legend-dot green"></i>市场与社区</span>
               </div>
               <div class="map-tools">
-                <button id="zoom-in" aria-label="放大地图">＋</button
+                <button
+                  id="map-labels"
+                  aria-label="显示或隐藏地图标签"
+                  aria-pressed="true"
+                  title="地图标签"
+                >
+                  Aa</button
+                ><button id="zoom-in" aria-label="放大地图">＋</button
                 ><button id="zoom-out" aria-label="缩小地图">−</button
                 ><button id="zoom-reset" aria-label="重置地图视角">⌖</button>
               </div>
@@ -186,7 +191,7 @@
               </div>
               <div class="playback-caption">
                 <span id="playback-status">创建实验后即可推进时间</span
-                ><span>办公活动与消息示意 · 1 步 = 1 周</span>
+                ><span>角色活动与消息示意 · 1 步 = 1 周</span>
               </div>
             </div>
           </section>
@@ -200,9 +205,9 @@
             <div id="inspector-content" class="inspector-content">
               <div class="inspector-empty">
                 <span>⌖</span>
-                <h3>认识小镇里的居民</h3>
+                <h3>选择一个观察对象</h3>
                 <p>点击地图上的企业或角色，<br />查看经营状态、决策与记忆。</p>
-                <div class="hint-line">也可以从左侧企业列表开始</div>
+                <div class="hint-line">也可以从上方企业栏开始</div>
               </div>
             </div>
           </aside>
@@ -226,19 +231,67 @@
           </div>
         </section>
         <footer>
-          <span
-            >AI TOWN
-            <span class="footer-dot">·</span> 一个关于选择与责任的模拟实验</span
-          ><span>HopSpec 尚未实现 · 当前有效模式 OFF</span>
+          <div class="connection">
+            <i id="connection-dot"></i
+            ><span id="connection-text">正在连接小镇</span
+            ><span class="small-tag">研究者全量视角</span>
+          </div>
+          <span>HopSpec 尚未实现 · 当前有效模式 OFF</span>
+          <div class="footer-links">
+            <a
+              href="/static/assets/ai-town/NOTICE.txt"
+              target="_blank"
+              rel="noreferrer"
+              >素材与署名 ↗</a
+            ><a href="/docs" target="_blank" rel="noreferrer">API 文档 ↗</a>
+          </div>
         </footer>
       </main>
     </div>
-    <dialog id="new-dialog">
+    <dialog id="help-dialog" aria-labelledby="help-title">
+      <div class="dialog-header">
+        <div>
+          <div class="eyebrow">HOW TO EXPLORE</div>
+          <h2 id="help-title">欢迎来到 AI 小镇</h2>
+        </div>
+        <button class="icon-button" data-close aria-label="关闭">×</button>
+      </div>
+      <p class="dialog-description">
+        这里的角色代表企业。地图是观察窗口，经营结果由每周仿真计算。
+      </p>
+      <dl class="help-list">
+        <div>
+          <dt>探索地图</dt>
+          <dd>
+            拖拽平移，滚轮缩放。点击角色或地点查看详情；也可以使用企业栏与主体菜单。
+          </dd>
+        </div>
+        <div>
+          <dt>推进与回放</dt>
+          <dd>
+            播放或前进一周会推进实验。拖动时间轴可查看已保存的历史；「回到最新」返回当前状态。
+          </dd>
+        </div>
+        <div>
+          <dt>快捷键</dt>
+          <dd>
+            <kbd>Space</kbd> 播放 / 暂停 ·
+            <kbd>E</kbd> 小镇动态<br />地图聚焦后：方向键移动，<kbd>+</kbd> /
+            <kbd>−</kbd> 缩放，<kbd>0</kbd> 复位。<kbd>Esc</kbd> 退出沉浸模式。
+          </dd>
+        </div>
+      </dl>
+      <p class="form-note">
+        地图位置、人物走动和环境动画仅为展示。投诉不等于违规；当前 HopSpec
+        为占位实现。
+      </p>
+    </dialog>
+    <dialog id="new-dialog" aria-labelledby="new-title">
       <form id="new-form">
         <div class="dialog-header">
           <div>
             <div class="eyebrow">A NEW CHAPTER</div>
-            <h2>开启一场小镇实验</h2>
+            <h2 id="new-title">开启一场小镇实验</h2>
           </div>
           <button
             type="button"
@@ -308,11 +361,11 @@
         </div>
       </form>
     </dialog>
-    <dialog id="runs-dialog">
+    <dialog id="runs-dialog" aria-labelledby="runs-title">
       <div class="dialog-header">
         <div>
           <div class="eyebrow">EXPERIMENT ARCHIVE</div>
-          <h2>实验档案</h2>
+          <h2 id="runs-title">实验档案</h2>
         </div>
         <button class="icon-button" data-close aria-label="关闭">×</button>
       </div>

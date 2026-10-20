@@ -1,0 +1,36 @@
+AI Town visual assets and adapted rendering
+==========================================
+
+Source: https://github.com/a16z-infra/ai-town
+Local reference: /Users/rustie/Projects/github/ai-town
+Reference revision: 8e05997f2409275669c8344b84a51692e83f3f33
+Copyright (c) 2023 a16z-infra. MIT license; see LICENSE in this directory.
+
+Copied assets:
+- gentle-obj.png and 32x32folk.png from public/assets/
+- background.webp from assets/
+- frame.svg from assets/ui/
+- upheaval_pro.ttf from public/assets/fonts/
+- campfire.png, gentlesparkle32.png, gentlewaterfall32.png, windmill.png
+  from public/assets/spritesheets/
+
+Adaptations:
+- town.json combines data/gentle.js column-major background/object layers
+  and animation frame rectangles from data/animations/*.json.
+- map.js uses the layered tile-blitting approach of PixiStaticMap.tsx,
+  adapted to Canvas 2D. A tent patch is reused for a third enterprise camp.
+- camera.mjs and model.mjs use character frame positions from
+  data/spritesheets/f1.ts through f8.ts.
+- styles.css adapts the pixel title, background and border-image treatment.
+  Convex, authentication, chat and upstream simulation code are not included.
+
+Upstream credits (preserved from the reference README and asset comments):
+- Tilesheet: George Bailey, https://opengameart.org/content/16x16-game-assets
+- Tilesheet: hilau, https://opengameart.org/content/16x16-rpg-tileset
+- Original assets: ansimuz, https://opengameart.org/content/tiny-rpg-forest
+- UI based on Pixel Art GUI Elements by Mounir Tohami:
+  https://mounirtohami.itch.io/pixel-art-gui-elements
+- Upstream pixel-art generation credits: Replicate and Fal.ai.
+
+These are the provenance/credits supplied by the upstream repository;
+individual asset authors retain their respective rights.
