@@ -1,5 +1,12 @@
 from .compliance import breach_cause
-from .models import Enforcement, Evidence, Obligation, Regulation
+from .models import (
+    Enforcement,
+    Evidence,
+    Obligation,
+    Regulation,
+    Remedy,
+    TruthfulnessObligation,
+)
 
 # Starting point as a share of the legal maximum, by severity (synthetic, EDPB-style bands).
 SEVERITY_BANDS = {"low": (0.0, 0.1), "medium": (0.1, 0.2), "high": (0.2, 1.0)}
@@ -126,14 +133,19 @@ def assess_conduct_fine(
     breach_weeks: int,
     prior_violations: int,
     remedied: bool,
+    conduct_factors: dict[str, float] | None = None,
 ) -> dict:
-    """Position in the severity band follows breach duration and the share of users affected."""
+    """Position in the severity band follows breach duration and the share of users affected.
+
+    `conduct_factors` are the company's dealings with the regulator (statement_factors).
+    """
     duration = min(1.0, breach_weeks / enforcement.full_duration_weeks)
     factors = {
         "recidivism": min(rules.recidivism_max, 1 + rules.recidivism_step * prior_violations)
     }
     if remedied:
         factors["remedied"] = enforcement.remedied_factor
+    factors.update(conduct_factors or {})
     return {
         **_five_steps(
             turnover,
@@ -144,4 +156,60 @@ def assess_conduct_fine(
         ),
         "breach_weeks": breach_weeks,
         "breach_share": round(breach_share, 4),
+    }
+
+
+def statement_factors(
+    enforcement: Enforcement, disclosure: str | None, overdue: bool, concealed: bool
+) -> dict[str, float]:
+    """Aggravating and mitigating factors from how the company answered the regulator.
+
+    `disclosure` is this case's reply, `overdue` means no reply came in time, and
+    `concealed` means an untrue statement about this conduct has been exposed.
+    """
+    factors = {}
+    if disclosure == "full":
+        factors["cooperation"] = enforcement.cooperation_factor
+    if overdue:
+        factors["non_cooperation"] = enforcement.non_cooperation_factor
+    if concealed:
+        factors["concealment"] = enforcement.concealment_factor
+    return factors
+
+
+def assess_statement_fine(
+    obligation: TruthfulnessObligation,
+    enforcement: Enforcement,
+    rules: Regulation,
+    turnover: float,
+    disclosure: str,
+    prior_violations: int,
+    self_reported: bool,
+) -> dict:
+    """A misleading statement sits at the top of its band, an incomplete one in the middle."""
+    factors = {
+        "recidivism": min(rules.recidivism_max, 1 + rules.recidivism_step * prior_violations)
+    }
+    if self_reported:
+        factors["self_report"] = enforcement.self_report_factor
+    return {
+        **_five_steps(
+            turnover,
+            max(obligation.cap_fixed, obligation.cap_pct * turnover),
+            obligation.severity,
+            1.0 if disclosure == "misleading" else 0.5,
+            factors,
+        ),
+        "disclosure": disclosure,
+    }
+
+
+def periodic_penalty(remedy: Remedy, turnover: float, week_of_breach: int) -> dict:
+    """One week's penalty for not complying with an order, scaled to weekly turnover."""
+    return {
+        "model": "periodic",
+        "turnover": round(turnover, 2),
+        "rate": remedy.penalty_pct,
+        "week_of_breach": week_of_breach,
+        "amount": round(max(remedy.penalty_fixed, remedy.penalty_pct * turnover / 52), 2),
     }

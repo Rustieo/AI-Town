@@ -9,6 +9,7 @@ from ai_town.kernel import Kernel
 from ai_town.market import demand_shares
 from ai_town.models import (
     Case,
+    FineRecord,
     MarketConfig,
     Product,
     Proposal,
@@ -306,6 +307,9 @@ def test_snapshot_resume_mid_step_matches_continuous_execution():
 def test_negative_cash_before_decision_still_allows_safe_inactivity_and_exit():
     k = kernel()
     # A fine can make cash negative before the decision/insolvency boundary.
+    k.world.fine_records["fine-1"] = FineRecord(
+        id="fine-1", case_id="case-1", company_id="A", week=0, amount=1300, assessment={}
+    )
     k.charge("A", 1300, fine=True)
     decision = RuleAgent().decide(company_observation(k.world, "A"))
     assert decision.proposal.action == "wait"

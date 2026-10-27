@@ -13,7 +13,7 @@ from .settings import Settings
 from .storage import ConflictError, Store
 
 # Bump whenever saved runs could not continue faithfully under the current mechanics.
-SCHEMA_VERSION = "obligations-v1"
+SCHEMA_VERSION = "obligations-v2"
 
 
 class TownService:

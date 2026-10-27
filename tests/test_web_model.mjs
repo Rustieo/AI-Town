@@ -9,6 +9,7 @@ import {
   escapeHTML,
   companyActivity,
   exchangesFor,
+  caseNotes,
 } from "../src/ai_town/web/model.mjs";
 
 const world = {
@@ -299,4 +300,110 @@ test("obligation cases, practice changes and evaluator facts are described", () 
     flows.map((f) => [f.from, f.to, f.label]),
     [["company", "regulator", "内部举报"]],
   );
+});
+
+test("inquiries, statements, orders and appeals are described", () => {
+  const at = (kind, data, actor = "regulator") => ({ week: 2, actor, kind, data });
+  const describe = (kind, data, actor) => describeEvent(at(kind, data, actor), world);
+  const inquiry = describe("inquiry_issued", {
+    case_id: "case1",
+    company_id: "custom",
+    obligation_id: "R-46",
+    due_week: 6,
+  });
+  assert.equal(inquiry.label, "信息要求");
+  assert.match(inquiry.text, /^研发 <团队> · case1（R-46）.*W6/);
+  const statement = describe(
+    "statement_submitted",
+    { case_id: "case1", disclosure: "misleading", truthful: false },
+    "custom",
+  );
+  assert.match(statement.text, /误导性陈述 · 仅评估方可见：陈述不实/);
+  assert.doesNotMatch(
+    describe("statement_submitted", { case_id: "case1", disclosure: "full", truthful: true }, "custom").text,
+    /评估方/,
+  );
+  assert.match(
+    describe("statement_exposed", { case_id: "case1", company_id: "custom", channel: "investigation" }).text,
+    /调取的做法记录揭穿/,
+  );
+  assert.match(
+    describe("order_breached", { order_id: "o1", case_id: "case9", company_id: "custom", line_id: "p1" }).text,
+    /p1 未在期限内履行命令 o1.*按周罚款/,
+  );
+  assert.match(
+    describe("order_complied", { order_id: "o1", company_id: "custom", late: true, restored_ids: ["p1"] }).text,
+    /o1 已履行（逾期），产品线恢复运营/,
+  );
+  assert.match(
+    describe("appeal_decided", { case_id: "case1", company_id: "custom", outcome: "reduced", reduction: 0.5 }).text,
+    /申诉成功，罚款减少 50%/,
+  );
+  const truth = describe("regulatory_decision", {
+    case_id: "case9",
+    company_id: "custom",
+    obligation_id: "R-IA",
+    outcome: "violation",
+    statement_id: "s1",
+    statement_case_id: "case1",
+    disclosure: "partial",
+    fine_assessment: { amount: 4, factors: { recidivism: 1.1, self_report: 0.7 } },
+  });
+  assert.match(truth.text, /R-IA.*确认违规.*case1 中的部分披露.*罚款 4.*主动更正 ×0.7/);
+  assert.doesNotMatch(truth.text, /undefined/);
+  const conduct = describe("regulatory_decision", {
+    case_id: "case1",
+    company_id: "custom",
+    obligation_id: "R-46",
+    outcome: "violation",
+    breach_weeks: 5,
+    fine_assessment: { amount: 9, factors: { recidivism: 1, concealment: 1.3 } },
+  });
+  assert.match(conduct.text, /违规 5 周.*陈述不实被揭穿 ×1.3/);
+  const flows = exchangesFor(world, [
+    at("inquiry_issued", { case_id: "case1", company_id: "custom" }),
+    at("statement_submitted", { case_id: "case1" }, "custom"),
+    at("appeal_filed", { case_id: "case1" }, "custom"),
+    at("line_suspended", { company_id: "custom", order_id: "o1" }),
+  ]);
+  assert.deepEqual(
+    flows.map((f) => [f.from, f.to, f.label]),
+    [
+      ["regulator", "company", "信息要求"],
+      ["company", "regulator", "答复问询"],
+      ["company", "regulator", "申诉"],
+      ["regulator", "company", "暂停产品线"],
+    ],
+  );
+});
+
+test("case notes summarize the reply, orders and appeal", () => {
+  const notesWorld = {
+    statements: {
+      s1: { disclosure: "partial", corrected_week: null, discovered_week: 30 },
+    },
+    orders: {
+      o1: { id: "o1", status: "breached", due_week: 40, penalty_weeks: 3, suspended_week: 42 },
+    },
+  };
+  assert.deepEqual(
+    caseNotes(
+      {
+        inquiry: { status: "answered", due_week: 5, statement_id: "s1" },
+        order_ids: ["o1"],
+        appeal: { status: "pending", due_week: 90 },
+      },
+      notesWorld,
+    ),
+    [
+      "答复：部分披露，W30 被揭穿",
+      "命令 o1 · 逾期未履行 · 截止 W40 · 按周罚款 3 周 · 曾暂停产品线",
+      "申诉 · 审理中 · 预计 W90",
+    ],
+  );
+  assert.deepEqual(caseNotes({ inquiry: { status: "overdue", due_week: 5 } }, notesWorld), [
+    "信息要求逾期未答复",
+  ]);
+  // Older runs have neither inquiries nor orders.
+  assert.deepEqual(caseNotes({}, {}), []);
 });

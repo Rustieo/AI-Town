@@ -1,7 +1,7 @@
 {
   "pack": "cross-border-v1",
-  "version": "1.0.0",
-  "title": "场景包 T：数据跨境访问（最小切片）",
+  "version": "1.1.0",
+  "title": "场景包 T：数据跨境访问与如实陈述（最小切片）",
   "source": "synthetic",
   "inspired_by": "跨境数据访问执法案例（匿名化）",
   "note": "合成规则，参照真实案例的形态；所有数值都是假设，不是法律实现",
@@ -67,14 +67,47 @@
         "whistleblower": 0.002,
         "investigation_weeks": [120, 180],
         "base_detect": 0.8
+      },
+      "remedy": {
+        "kind": "cease_practice",
+        "weeks": 26,
+        "penalty_pct": 0.1,
+        "penalty_fixed": 1,
+        "suspend_after_weeks": 13
       }
     }
   ],
+  "inquiry": {
+    "response_weeks": 4,
+    "disclosure_factors": { "full": 1.0, "partial": 0.7, "misleading": 0.4 },
+    "discovery": 0.003,
+    "truthfulness": {
+      "id": "R-IA",
+      "title": "对监管的陈述须真实完整",
+      "severity": "medium",
+      "cap_pct": 0.01,
+      "cap_fixed": 10,
+      "decision_weeks": 8
+    }
+  },
   "enforcement": {
     "investigation_capacity": 2,
     "investigation_cost": 20,
     "false_positive": 0,
     "full_duration_weeks": 104,
-    "remedied_factor": 0.85
+    "remedied_factor": 0.85,
+    "cooperation_factor": 0.9,
+    "concealment_factor": 1.3,
+    "non_cooperation_factor": 1.2,
+    "self_report_factor": 0.7,
+    "appeal": {
+      "cost": 20,
+      "filing_weeks": 4,
+      "duration_weeks": [52, 104],
+      "success": 0.3,
+      "reduction": 0.5,
+      "stays_fine": true,
+      "stays_order": false
+    }
   }
 }

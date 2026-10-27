@@ -6,6 +6,7 @@ import random
 from .agents import Agent
 from .conduct import OUTCOME_LABELS, ConductOperations
 from .governance import HopSpecPlaceholder
+from .integrity import IntegrityOperations
 from .market import demand_shares, sample_count
 from .memory import record
 from .models import (
@@ -20,6 +21,7 @@ from .models import (
     World,
 )
 from .observations import company_observation
+from .orders import OrderOperations
 from .production import ProductionOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
@@ -35,7 +37,7 @@ from .workflows import (
 )
 
 
-class Kernel(ProductionOperations, ConductOperations):
+class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, OrderOperations):
     def __init__(self, scenario: Scenario, world: World | None = None):
         self.scenario = scenario
         self.world = world or World(
@@ -109,6 +111,11 @@ class Kernel(ProductionOperations, ConductOperations):
                 and not busy(self.world, p.id)
                 for p in self.world.products.values()
             )
+            # An information request has a deadline shorter than some decision intervals.
+            urgent = urgent or any(
+                c.company_id == cid and c.inquiry and c.inquiry.status == "open"
+                for c in self.world.cases.values()
+            )
             if (self.world.week - 1) % self.scenario.decision_interval != 0 and not urgent:
                 continue
             observation = company_observation(
@@ -130,6 +137,7 @@ class Kernel(ProductionOperations, ConductOperations):
         shares = self.settle_market()
         self.settle_conduct(shares)
         self.generate_leads(shares)
+        self.discover_statements()
         self.start_investigations()
         self.start_conduct_investigations()
         self.check_deadlines()
@@ -228,6 +236,12 @@ class Kernel(ProductionOperations, ConductOperations):
                 remediation_id=target,
                 revision=task.implemented_revision,
             )
+        elif action == "respond_inquiry":
+            self.submit_statement(cid, self.world.cases[target], proposal.option["disclosure"])
+        elif action == "self_report":
+            self.correct_statement(self.world.statements[target])
+        elif action == "appeal":
+            self.file_appeal(self.world.cases[target])
         elif action == "exit":
             self.exit_company(cid, "voluntary")
         self.world.action_feedback[cid] = {
@@ -412,10 +426,16 @@ class Kernel(ProductionOperations, ConductOperations):
             self.finish_step(event)
         elif event.kind == "remediation_verified":
             self.verify_remediation(event)
+        elif event.kind == "appeal_decided":
+            self.decide_appeal(self.world.cases[event.target_id])
         elif event.kind == "investigation_complete" and (
             self.world.cases[event.target_id].obligation_ids
         ):
-            self.conclude_conduct(self.world.cases[event.target_id])
+            case = self.world.cases[event.target_id]
+            if self.scenario.rule_pack.is_conduct(case.obligation_ids[0]):
+                self.conclude_conduct(case)
+            else:
+                self.conclude_statement(case)
         elif event.kind == "investigation_complete":
             case = self.world.cases[event.target_id]
             for eid in case.evidence_ids:
@@ -561,6 +581,9 @@ class Kernel(ProductionOperations, ConductOperations):
     def check_deadlines(self) -> None:
         for task in self.world.remediations.values():
             self.note_overdue(task)
+        self.check_inquiries()
+        self.check_orders()
+        self.collect_fines()
 
     def exit_company(self, cid: str, reason: str) -> None:
         self.world.companies[cid].active = False
@@ -606,6 +629,13 @@ class Kernel(ProductionOperations, ConductOperations):
             )
             if abs(company.cash - expected) > 1e-6:
                 raise AssertionError("cash ledger mismatch")
+            paid = sum(
+                f.amount
+                for f in self.world.fine_records.values()
+                if f.company_id == company.profile.id and f.status == "paid"
+            )
+            if abs(company.fines - paid) > 1e-6:
+                raise AssertionError("fines differ from paid fine records")
             if not 0 <= company.capability <= 1:
                 raise AssertionError("invalid capability")
         if any(p.company_id not in self.world.companies for p in self.world.products.values()):

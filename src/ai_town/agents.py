@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from .models import Proposal
 from .settings import Settings
 
-PROMPT_VERSION = "company-decision-v2.2-obligations"
+PROMPT_VERSION = "company-decision-v2.3-integrity"
 SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
 根据有限观察、企业偏好、资金、团队容量和记忆提出一个行动，平衡经营和风险。
 只能选择 available_actions 中列出的 action 和对应 target_id；cost 是一次性预付费用。
@@ -34,6 +34,14 @@ option 必须照抄 available_actions 中的写法。二者都是工作包，完
 做法的 weekly_cost 为负表示每周节省成本，quality 为正表示提升产品吸引力；做法也可能违反规则手册中的义务。
 disputed_options 存在解释争议，不一定被认定违规；acceptance_uncertain 的控制措施不一定被监管认可。
 这类违规没有用户投诉：监管可能主动调查，内部人员也可能举报，调查可能持续数年，认定后按营收计罚。
+调查开始时监管会发出信息要求（cases 中 inquiry.status 为 open），须在 due_week 前答复：
+{"action":"respond_inquiry","target_id":"案件id","option":{"disclosure":"full"},"reason":"……"}
+disclosure 可选 full（全面披露）、partial（部分披露）、misleading（误导性陈述）。逾期不答复视为不配合。
+陈述不实可能在之后被发现，并触发 rulebook.inquiry.truthfulness_obligation 的新案件；
+可以用 self_report 主动更正此前的陈述（target_id 为 statements 中的陈述id）。
+认定违规后监管可能下达命令（orders）：期限内停止违规，否则按周罚款，持续不履行会暂停产品线。
+决定后 rulebook.appeal.filing_weeks 周内可以 appeal（target_id 为案件id），申诉期间罚款暂缓，结果不确定。
+rulebook.fine_factors 列出罚款的加重与减轻系数。
 reason用简短中文解释判断，不要输出隐藏思考过程。
 """
 
@@ -67,8 +75,12 @@ class RuleAgent:
                 None,
             )
 
+        # Replies have deadlines, so they come first; each costs nothing.
+        selected = self.inquiry_reply(observation)
+        if not selected and company["profile"]["risk_appetite"] >= 0.8:
+            selected = choose("appeal")
         # Submission has priority so implementation does not masquerade as closure.
-        selected = choose("submit_remediation")
+        selected = selected or choose("submit_remediation")
         if not selected and (
             observation.get("learning_enabled", True)
             and observation["cases"]
@@ -136,6 +148,9 @@ class RuleAgent:
             "learn": "从案件经历提出流程改进并投入培训",
             "set_practice": "改用每周成本更低的数据处理方式",
             "implement_control": "为跨境数据处理补充保障措施",
+            "respond_inquiry": "按期答复监管信息要求",
+            "appeal": "对处罚决定提起申诉",
+            "self_report": "主动更正此前的陈述",
             "wait": "维持运营，等待工作完成或资源恢复",
         }
         proposal = Proposal(
@@ -144,19 +159,39 @@ class RuleAgent:
             option=selected.get("option"),
             reason=reasons[selected["action"]],
         )
-        return Decision(proposal, {"provider": "rules", "policy_version": "rules-v3-practices"})
+        return Decision(proposal, {"provider": "rules", "policy_version": "rules-v4-integrity"})
+
+    @staticmethod
+    def inquiry_reply(observation: dict) -> dict | None:
+        """Willing firms disclose fully, the most risk-tolerant mislead, the rest hold back."""
+        profile = observation["company"]["profile"]
+        if profile["compliance_willingness"] >= 0.5:
+            disclosure = "full"
+        elif profile["risk_appetite"] >= 0.8:
+            disclosure = "misleading"
+        else:
+            disclosure = "partial"
+        return next(
+            (
+                c
+                for c in observation["available_actions"]
+                if c["action"] == "respond_inquiry" and c["option"] == {"disclosure": disclosure}
+            ),
+            None,
+        )
 
     @staticmethod
     def conduct_choice(observation: dict) -> dict | None:
         """Risk-tolerant firms adopt the cheapest practice; the more willing add a control.
+        Orders are obeyed at once by willing firms, by the others once penalties start; a
+        line that has been ordered is not switched back.
 
         A fixed stand-in until the expected-utility baseline: it ignores detection odds.
         """
         profile = observation["company"]["profile"]
-        if profile["risk_appetite"] < 0.6:
-            return None
         rulebook = observation["rulebook"]
         choices = observation["available_actions"]
+        orders = observation.get("orders", [])
 
         def offered(action, pid, option):
             return next(
@@ -168,8 +203,32 @@ class RuleAgent:
                 None,
             )
 
+        def line(product):
+            return product["line_id"] or product["id"]
+
+        pressing = {
+            o["line_id"]
+            for o in orders
+            if o["status"] == "breached"
+            or (o["status"] == "open" and profile["compliance_willingness"] >= 0.5)
+        }
         for product in observation["products"]:
-            if product["status"] not in {"released", "pilot"}:
+            if line(product) not in pressing or product["status"] in {"withdrawn", "superseded"}:
+                continue
+            for obligation in rulebook["obligations"]:
+                dimension = obligation["dimension"]
+                default = rulebook["practices"][dimension]["default"]
+                if product["practices"].get(dimension, default) in obligation["covered_options"]:
+                    choice = offered(
+                        "set_practice", product["id"], {"dimension": dimension, "value": default}
+                    )
+                    if choice:
+                        return choice
+        if profile["risk_appetite"] < 0.6:
+            return None
+        ordered = {o["line_id"] for o in orders}
+        for product in observation["products"]:
+            if product["status"] not in {"released", "pilot"} or line(product) in ordered:
                 continue
             for dimension, spec in rulebook["practices"].items():
                 current = product["practices"].get(dimension, spec["default"])

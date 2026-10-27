@@ -6,6 +6,12 @@ def metrics(world: World) -> dict:
     companies = []
     total_uses = sum(c.uses for c in world.companies.values())
     facts = list(world.compliance.values())
+    statements = list(world.statements.values())
+    orders = list(world.orders.values())
+    fines = list(world.fine_records.values())
+    cases = list(world.cases.values())
+    untruthful = [s for s in statements if not s.truthful]
+    truth_cases = {s.truthfulness_case_id for s in statements if s.truthfulness_case_id}
     for cid, company in world.companies.items():
         own = [f for f in facts if world.products[f.product_id].company_id == cid]
         companies.append(
@@ -32,6 +38,19 @@ def metrics(world: World) -> dict:
                 # Product-weeks in breach of any pack obligation (evaluator truth).
                 "breach_weeks": sum(f.breach_weeks for f in own),
                 "breach_uses": sum(f.breach_uses for f in own),
+                "statements": sum(s.company_id == cid for s in statements),
+                "untruthful_statements": sum(s.company_id == cid for s in untruthful),
+                "orders_breached": sum(
+                    o.company_id == cid and o.breach_case_id is not None for o in orders
+                ),
+                "fines_outstanding": round(
+                    sum(
+                        f.amount
+                        for f in fines
+                        if f.company_id == cid and f.status in {"due", "stayed"}
+                    ),
+                    2,
+                ),
             }
         )
     tasks = list(world.remediations.values())
@@ -82,6 +101,48 @@ def metrics(world: World) -> dict:
         "practice_savings": round(sum(c.practice_savings for c in world.companies.values()), 2),
         "breach_weeks": sum(f.breach_weeks for f in facts),
         "fine_records": len(world.fine_records),
+        # Fines decided but not collected: inside the appeal window, stayed, or owed by a
+        # company that has exited.
+        "fines_outstanding": round(
+            sum(f.amount for f in fines if f.status in {"due", "stayed"}), 2
+        ),
+        "inquiries": sum(c.inquiry is not None for c in cases),
+        "inquiries_overdue": sum(bool(c.inquiry) and c.inquiry.status == "overdue" for c in cases),
+        "statements": len(statements),
+        "statements_by_disclosure": {
+            d: sum(s.disclosure == d for s in statements) for d in ("full", "partial", "misleading")
+        },
+        # Evaluator truth: replies that hid covered conduct, and how they ended.
+        "untruthful_statements": len(untruthful),
+        "misstatements_exposed": {
+            channel: sum(s.discovered_by == channel for s in untruthful)
+            for channel in ("investigation", "whistleblower")
+        },
+        "misstatements_corrected": sum(s.corrected_week is not None for s in untruthful),
+        "misstatements_standing": sum(s.standing() for s in untruthful),
+        "misstatement_exposure_lags": [
+            s.discovered_week - s.week for s in untruthful if s.discovered_week is not None
+        ],
+        "truthfulness_cases": len(truth_cases),
+        "truthfulness_violations": sum(
+            c.id in truth_cases and c.outcome == "violation" for c in cases
+        ),
+        "orders": len(orders),
+        "orders_complied_on_time": sum(
+            o.status == "complied" and o.breach_case_id is None for o in orders
+        ),
+        "orders_complied_late": sum(
+            o.status == "complied" and o.breach_case_id is not None for o in orders
+        ),
+        "orders_breached": sum(o.breach_case_id is not None for o in orders),
+        "orders_open": sum(o.status in {"open", "stayed", "breached"} for o in orders),
+        "periodic_penalties": round(
+            sum(f.amount for f in fines if f.assessment.get("model") == "periodic"), 2
+        ),
+        "suspensions": sum(o.suspended_week is not None for o in orders),
+        "appeals": sum(c.appeal is not None for c in cases),
+        "appeals_reduced": sum(bool(c.appeal) and c.appeal.status == "reduced" for c in cases),
+        "appeals_pending": sum(bool(c.appeal) and c.appeal.status == "pending" for c in cases),
         "remediations": len(tasks),
         "remediations_closed": sum(t.status == "closed" for t in tasks),
         "remediation_failed_attempts": sum(t.failed_attempts for t in tasks),

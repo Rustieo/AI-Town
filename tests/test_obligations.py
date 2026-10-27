@@ -24,8 +24,13 @@ class Idle:
         return Decision(Proposal(action="wait", reason="等待"), {})
 
 
-def pack(interpretation=None, acceptance=None, enforcement=None, **detection):
+def pack(interpretation=None, acceptance=None, enforcement=None, integrity=False, **detection):
     data = load_pack("cross-border-v1").model_dump()
+    if not integrity:
+        # The M2 mechanics alone: no information requests, orders or appeals.
+        data["inquiry"] = None
+        data["obligations"][0]["remedy"] = None
+        data["enforcement"]["appeal"] = None
     obligation = data["obligations"][0]
     obligation["detection"].update(detection)
     if interpretation is not None:
@@ -394,10 +399,10 @@ def test_pack_runs_record_their_rules_and_resume_exactly(tmp_path):
         strategy="rules", weeks=30, decision_interval=1, rule_pack="cross-border-v1"
     )
     run = service.create(scenario)
-    assert run["metadata"]["schema_version"] == SCHEMA_VERSION == "obligations-v1"
+    assert run["metadata"]["schema_version"] == SCHEMA_VERSION == "obligations-v2"
     assert run["metadata"]["rule_pack"] == {
         "name": "cross-border-v1",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "sha256": digest(scenario.rule_pack),
     }
     service.advance(run["id"], 12)

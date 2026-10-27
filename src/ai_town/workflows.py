@@ -23,6 +23,9 @@ PACKAGES = {
 }
 # Line-wide data handling, run by other teams: it never blocks engineering on the product.
 CONDUCT_ACTIONS = {"set_practice", "implement_control"}
+# Dealings with the regulator: immediate, no team needed; appeals cost what the pack says.
+INTEGRITY_ACTIONS = {"respond_inquiry", "self_report", "appeal"}
+DISCLOSURES = ("full", "partial", "misleading")
 COSTS = {
     "develop": 40,
     "design": 15,
@@ -74,6 +77,14 @@ def product_line(product):
     return product.line_id or product.id
 
 
+def line_suspended(world: World, product) -> bool:
+    line = product_line(product)
+    return any(
+        o.line_id == line and o.status == "breached" and o.suspended_week is not None
+        for o in world.orders.values()
+    )
+
+
 def busy(world: World, target_id: str) -> bool:
     return any(
         w.target_id == target_id and w.status == "running" and w.action not in CONDUCT_ACTIONS
@@ -94,6 +105,10 @@ def action_cost(proposal: Proposal, pack: RulePack | None = None) -> float:
         return pack.dimensions[option["dimension"]].options[option["value"]].switch_cost
     if proposal.action == "implement_control":
         return pack.controls[(proposal.option or {})["control"]].cost
+    if proposal.action == "appeal":
+        return pack.enforcement.appeal.cost
+    if proposal.action in INTEGRITY_ACTIONS:
+        return 0
     return COSTS[proposal.action]
 
 
@@ -141,6 +156,42 @@ def validate_conduct(world: World, company_id: str, proposal: Proposal, pack) ->
             raise ValueError("this control is already being implemented")
 
 
+def validate_integrity(world: World, company_id: str, proposal: Proposal, pack) -> None:
+    """Guards read only what the company itself can see: never a statement's truth."""
+    if pack is None:
+        raise ValueError("this scenario has no rule pack")
+    if proposal.option is not None and proposal.action != "respond_inquiry":
+        raise ValueError("action does not accept an option")
+    if proposal.action == "self_report":
+        statement = world.statements.get(proposal.target_id)
+        if statement is None or statement.company_id != company_id:
+            raise ValueError("statement missing or unauthorized")
+        if statement.disclosure == "full":
+            raise ValueError("a full disclosure needs no correction")
+        if not statement.standing():
+            raise ValueError("statement already corrected or under a truthfulness case")
+        return
+    case = world.cases.get(proposal.target_id)
+    if case is None or case.company_id != company_id:
+        raise ValueError("case missing or unauthorized")
+    if proposal.action == "respond_inquiry":
+        if case.inquiry is None or case.inquiry.status != "open":
+            raise ValueError("case has no open information request")
+        option = proposal.option or {}
+        if set(option) != {"disclosure"} or option["disclosure"] not in DISCLOSURES:
+            raise ValueError('option must be {"disclosure": "full" | "partial" | "misleading"}')
+        return
+    rules = pack.enforcement.appeal
+    if rules is None:
+        raise ValueError("this rule pack has no appeals")
+    if case.outcome != "violation" or not case.obligation_ids:
+        raise ValueError("only an obligation violation can be appealed")
+    if case.appeal is not None:
+        raise ValueError("case already appealed")
+    if world.week > case.decision_week + rules.filing_weeks:
+        raise ValueError("the appeal window has closed")
+
+
 def validate(
     world: World,
     company_id: str,
@@ -154,6 +205,8 @@ def validate(
         raise ValueError("company has exited")
     if action in CONDUCT_ACTIONS:
         validate_conduct(world, company_id, proposal, pack)
+    elif action in INTEGRITY_ACTIONS:
+        validate_integrity(world, company_id, proposal, pack)
     elif proposal.option is not None:
         raise ValueError("action does not accept an option")
     cost = action_cost(proposal, pack)
@@ -161,7 +214,7 @@ def validate(
         raise ValueError("insufficient cash")
     if action in PACKAGES and occupied(world, company_id) >= company.profile.work_capacity:
         raise ValueError("all work teams are occupied")
-    if action in CONDUCT_ACTIONS:
+    if action in CONDUCT_ACTIONS or action in INTEGRITY_ACTIONS:
         return
     if action in PRODUCT_ACTIONS:
         product = world.products.get(target)
@@ -169,6 +222,9 @@ def validate(
             raise ValueError("product missing or unauthorized")
         if action not in {"withdraw", "suspend"} and busy(world, target):
             raise ValueError("product has unfinished work")
+        # A regulatory suspension holds until the order is complied with.
+        if action in {"release", "pilot", "resume", "rollback"} and line_suspended(world, product):
+            raise ValueError("product line is suspended by a regulatory order")
         if action in PHASE_TRANSITIONS:
             if product.status != "development" or product.phase != PHASE_TRANSITIONS[action][0]:
                 raise ValueError("product is not at the required production phase")
@@ -271,6 +327,15 @@ def available_actions(
                     candidates.append(("set_practice", product.id, option))
             for control in pack.controls:
                 candidates.append(("implement_control", product.id, {"control": control}))
+        for case in world.cases.values():
+            if case.company_id != company_id:
+                continue
+            for disclosure in DISCLOSURES:
+                candidates.append(("respond_inquiry", case.id, {"disclosure": disclosure}))
+            candidates.append(("appeal", case.id, None))
+        for statement in world.statements.values():
+            if statement.company_id == company_id:
+                candidates.append(("self_report", statement.id, None))
     choices = []
     for action, target, option in candidates:
         proposal = Proposal(action=action, target_id=target, option=option, reason="可执行动作")
@@ -286,6 +351,7 @@ def available_actions(
         }
         if option is not None:
             choice["option"] = option
+        if action in CONDUCT_ACTIONS:
             choice["weeks"] = package_weeks(proposal, pack)
         choices.append(choice)
     return choices

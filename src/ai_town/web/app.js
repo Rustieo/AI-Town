@@ -1,10 +1,11 @@
-import { TownMap } from "./map.js?v=obligations-1";
+import { TownMap } from "./map.js?v=obligations-2";
 import {
   ACTIONS,
   KINDS,
   OUTCOMES,
   STATUS,
   TRIGGERS,
+  caseNotes,
   controlLabel,
   practiceLabel,
   escapeHTML as esc,
@@ -14,7 +15,7 @@ import {
   latestDecision,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=obligations-1";
+} from "./model.mjs?v=obligations-2";
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -499,7 +500,7 @@ function renderInspector() {
               ),
             ),
           )
-          .join(" / ")}${(p.controls ?? []).map((c) => ` · ${esc(controlLabel(pack, c))}`).join("")}`
+          .join(" / ")}${(p.controls ?? []).map((c) => ` · ${esc(controlLabel(pack, c))}`).join("")}${p.suspended_by ? " · 监管暂停" : ""}`
       : "";
   let records = "";
   if (state.tab === "products")
@@ -562,7 +563,9 @@ function renderInspector() {
                 (t) =>
                   `<div>${STATUS[t.status]}${t.overdue_recorded ? " · 曾逾期" : ""} · 截止 W${t.due_week} · 尝试 ${t.attempts} 次</div>`,
               )
-              .join("")}</div>`,
+              .join(
+                "",
+              )}${caseNotes(item, w).map((n) => `<div>${esc(n)}</div>`).join("")}</div>`,
         )
         .join("") || '<p class="quiet">目前没有监管案件。</p>';
   $("inspector-content").innerHTML =
@@ -586,13 +589,15 @@ function renderInstitution() {
   const pack = state.run.config.rule_pack;
   if (kind === "regulator")
     content =
-      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规：核实事件占使用量的比例达到标准才认定违规，罚款与企业近一年营收挂钩。${pack ? `<small>${esc(pack.title)}：没有投诉也会主动调查或接到内部举报；调查调取做法记录，可能持续数年。</small>` : ""}</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
+      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规：核实事件占使用量的比例达到标准才认定违规，罚款与企业近一年营收挂钩。${pack ? `<small>${esc(pack.title)}：没有投诉也会主动调查或接到内部举报；调查调取做法记录，可能持续数年。${pack.inquiry ? "调查开始时发出信息要求，陈述不实可能在之后被揭穿；认定违规后下达命令，逾期按周罚款并可能暂停产品线。" : ""}</small>` : ""}</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
       Object.values(w.cases)
         .slice()
         .reverse()
         .map(
           (c) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.obligation_ids?.length ? `${esc(c.obligation_ids.join("、"))} · ${TRIGGERS[c.trigger]} · ` : ""}${OUTCOMES[c.outcome] ?? "等待调查结果"}${c.fine_assessment ? ` · 罚款 ${number(c.fine_assessment.amount)}` : ""}</small></div>`,
+            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.obligation_ids?.length ? `${esc(c.obligation_ids.join("、"))} · ${TRIGGERS[c.trigger]} · ` : ""}${OUTCOMES[c.outcome] ?? "等待调查结果"}${c.fine_assessment ? ` · 罚款 ${number(c.fine_assessment.amount)}` : ""}</small>${caseNotes(c, w)
+              .map((n) => `<div>${esc(n)}</div>`)
+              .join("")}</div>`,
         )
         .join("");
   if (kind === "market")

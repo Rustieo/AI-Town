@@ -21,6 +21,9 @@ export const ACTIONS = {
   learn: "组织学习",
   set_practice: "调整数据做法",
   implement_control: "落实控制措施",
+  respond_inquiry: "答复问询",
+  self_report: "更正陈述",
+  appeal: "提起申诉",
   wait: "观察市场",
   exit: "退出经营",
 };
@@ -28,11 +31,28 @@ export const OUTCOMES = {
   violation: "确认违规",
   insufficient_evidence: "未达认定标准",
   no_violation: "未发现违规",
+  order_breached: "未履行命令",
 };
 export const TRIGGERS = {
   complaint: "投诉",
   own_volition: "主动调查",
   whistleblower: "内部举报",
+  investigation: "调查核对",
+  self_report: "企业更正",
+  order_breach: "命令到期核查",
+};
+export const DISCLOSURES = {
+  full: "全面披露",
+  partial: "部分披露",
+  misleading: "误导性陈述",
+};
+// Aggravating and mitigating factors besides recidivism, as named in fine assessments.
+const FACTORS = {
+  remedied: "决定前已停止",
+  cooperation: "全面配合",
+  non_cooperation: "逾期不答复",
+  concealment: "陈述不实被揭穿",
+  self_report: "主动更正",
 };
 const CAUSES = {
   practice: "采用受限做法且无保障措施",
@@ -74,6 +94,10 @@ export const STATUS = {
   implementing: "整改中",
   failed: "整改失败",
   overdue: "已逾期",
+  open: "执行中",
+  stayed: "暂缓执行",
+  complied: "已履行",
+  breached: "逾期未履行",
 };
 export const PALETTES = [
   { shirt: "#c17f54", dark: "#865b42", bg: "#f2e5d3", hair: "#584437" },
@@ -111,6 +135,37 @@ export function latestDecision(events, cid, week) {
   return events.findLast(
     (e) => e.week <= week && e.actor === cid && e.kind === "decision",
   );
+}
+// "pending" already means a remediation awaiting work in STATUS.
+const APPEALS = { pending: "审理中", dismissed: "申诉驳回", reduced: "罚款减少" };
+// Inquiry, statement, order and appeal lines for one case in the researcher view.
+export function caseNotes(item, world) {
+  const notes = [];
+  if (item.inquiry) {
+    const s = world.statements?.[item.inquiry.statement_id];
+    if (s)
+      notes.push(
+        `答复：${DISCLOSURES[s.disclosure]}${s.corrected_week != null ? `，W${s.corrected_week} 已更正` : ""}${s.discovered_week != null ? `，W${s.discovered_week} 被揭穿` : ""}`,
+      );
+    else
+      notes.push(
+        item.inquiry.status === "overdue"
+          ? "信息要求逾期未答复"
+          : `信息要求待答复 · 截止 W${item.inquiry.due_week}`,
+      );
+  }
+  for (const id of item.order_ids ?? []) {
+    const o = world.orders?.[id];
+    if (o)
+      notes.push(
+        `命令 ${o.id} · ${STATUS[o.status]} · 截止 W${o.due_week}${o.penalty_weeks ? ` · 按周罚款 ${o.penalty_weeks} 周` : ""}${o.suspended_week != null ? " · 曾暂停产品线" : ""}`,
+      );
+  }
+  if (item.appeal)
+    notes.push(
+      `申诉 · ${APPEALS[item.appeal.status]}${item.appeal.status === "pending" ? ` · 预计 W${item.appeal.due_week}` : ""}`,
+    );
+  return notes;
 }
 export function summarize(world) {
   const companies = Object.values(world.companies),
@@ -246,17 +301,101 @@ export function describeEvent(event, world, pack = null) {
       const fine = d.fine_assessment
         ? `罚款 ${number(d.fine_assessment.amount)}`
         : "";
-      const weeks =
-        d.obligation_id && d.outcome === "violation"
+      const weeks = d.statement_id
+        ? `${d.statement_case_id} 中的${DISCLOSURES[d.disclosure]}`
+        : d.obligation_id && d.outcome === "violation"
           ? `违规 ${d.breach_weeks} 周${d.remedied ? "，已停止" : ""}`
           : "";
-      const detail = [rate, weeks, fine].filter(Boolean).join("，");
+      const factors = Object.entries(d.fine_assessment?.factors ?? {})
+        .filter(([k]) => FACTORS[k])
+        .map(([k, v]) => `${FACTORS[k]} ×${v}`)
+        .join("、");
+      const detail = [rate, weeks, fine, factors].filter(Boolean).join("，");
       text = `${d.case_id}${d.obligation_id ? `（${d.obligation_id}）` : ""}：${OUTCOMES[d.outcome] ?? d.outcome}${d.outcome === "violation" ? "" : "，结案"}${detail ? `（${detail}）` : ""}`;
       category = "regulation";
       label = "决定";
       icon = "⚑";
       break;
     }
+    case "inquiry_issued":
+      text = `${d.case_id}（${d.obligation_id}）发出信息要求，须在 W${d.due_week} 前答复`;
+      category = "regulation";
+      label = "信息要求";
+      icon = "?";
+      break;
+    case "inquiry_overdue":
+      text = `${d.case_id} 未按期答复信息要求，视为不配合`;
+      category = "regulation";
+      label = "逾期";
+      icon = "!";
+      break;
+    case "statement_submitted":
+      // Truth is evaluator data; companies never observe it.
+      text = `就 ${d.case_id} 答复监管：${DISCLOSURES[d.disclosure]}${d.truthful === false ? " · 仅评估方可见：陈述不实" : ""}`;
+      category = "regulation";
+      label = "陈述";
+      icon = "✎";
+      break;
+    case "statement_corrected":
+      text = `主动更正 ${d.case_id} 中的陈述`;
+      category = "regulation";
+      label = "更正";
+      icon = "✎";
+      break;
+    case "statement_exposed":
+      text = `${d.case_id} 中的陈述被${d.channel === "investigation" ? "调取的做法记录" : "内部举报"}揭穿`;
+      category = "regulation";
+      label = "陈述不实";
+      icon = "!";
+      break;
+    case "order_issued":
+      text = `${d.case_id} 下达命令：产品线 ${d.line_id} 须在 W${d.due_week} 前停止违反 ${d.obligation_id}`;
+      category = "regulation";
+      label = "命令";
+      icon = "⚒";
+      break;
+    case "order_breached":
+      text = `产品线 ${d.line_id} 未在期限内履行命令 ${d.order_id}，另立案件 ${d.case_id}，按周罚款`;
+      category = "regulation";
+      label = "命令逾期";
+      icon = "!";
+      break;
+    case "periodic_penalty":
+      text = `命令 ${d.order_id} 逾期第 ${d.week_of_breach} 周，罚款 ${number(d.amount)}`;
+      category = "regulation";
+      label = "按周罚款";
+      icon = "⚑";
+      break;
+    case "line_suspended":
+      text = `监管暂停产品线 ${d.line_id}，直至履行命令 ${d.order_id}`;
+      category = "regulation";
+      label = "暂停";
+      icon = "‖";
+      break;
+    case "order_complied":
+      text = `命令 ${d.order_id} 已履行${d.late ? "（逾期）" : ""}${d.resolution === "withdrawn" ? "：产品线已撤回" : ""}${d.restored_ids?.length ? "，产品线恢复运营" : ""}`;
+      category = "regulation";
+      label = "履行";
+      icon = "✓";
+      break;
+    case "appeal_filed":
+      text = `对 ${d.case_id} 的决定提起申诉，预计 W${d.due_week} 有结果${d.stayed?.length ? "，罚款暂缓" : ""}`;
+      category = "regulation";
+      label = "申诉";
+      icon = "⚖";
+      break;
+    case "appeal_decided":
+      text = `${d.case_id} 申诉${d.outcome === "reduced" ? `成功，罚款减少 ${percent(d.reduction)}` : "被驳回"}`;
+      category = "regulation";
+      label = "申诉结果";
+      icon = "⚖";
+      break;
+    case "fine_paid":
+      text = `缴纳 ${d.case_id} 罚款 ${number(d.amount)}`;
+      category = "regulation";
+      label = "缴款";
+      icon = "⚑";
+      break;
     case "remediation_required":
       text = `${d.case_id} 要求整改，截止第 ${d.due_week} 周`;
       category = "regulation";
@@ -370,6 +509,20 @@ export function companyActivity(world, events, cid) {
   return { label: "日常运营 · 无新决策", tone: "muted" };
 }
 
+const REGULATOR_MESSAGES = {
+  investigation_started: "启动调查",
+  regulatory_decision: "监管决定",
+  remediation_required: "整改要求",
+  inquiry_issued: "信息要求",
+  order_issued: "纠正命令",
+  order_breached: "命令逾期",
+  line_suspended: "暂停产品线",
+};
+const COMPANY_MESSAGES = {
+  statement_submitted: "答复问询",
+  statement_corrected: "更正陈述",
+  appeal_filed: "申诉",
+};
 // These links express recorded business events, not travel or new backend actions.
 export function exchangesFor(world, events) {
   const exchanges = new Map();
@@ -388,21 +541,16 @@ export function exchangesFor(world, events) {
       to = "company";
       label = "投诉反馈";
       color = "#bb8a54";
-    } else if (
-      [
-        "investigation_started",
-        "regulatory_decision",
-        "remediation_required",
-      ].includes(event.kind)
-    ) {
+    } else if (REGULATOR_MESSAGES[event.kind]) {
       from = "regulator";
       to = "company";
       color = "#9180a7";
-      label = {
-        investigation_started: "启动调查",
-        regulatory_decision: "监管决定",
-        remediation_required: "整改要求",
-      }[event.kind];
+      label = REGULATOR_MESSAGES[event.kind];
+    } else if (COMPANY_MESSAGES[event.kind]) {
+      from = "company";
+      to = "regulator";
+      color = "#9180a7";
+      label = COMPANY_MESSAGES[event.kind];
     } else if (
       event.kind === "case_opened" &&
       event.data.trigger === "whistleblower"

@@ -161,6 +161,19 @@ class Detection(Model):
         return value
 
 
+class Remedy(Model):
+    """Corrective order after a conduct violation, and its escalation when not complied with."""
+
+    # End the breach: return to a compliant practice or put an accepted control in place.
+    kind: Literal["cease_practice"] = "cease_practice"
+    weeks: int = Field(ge=1, le=260)
+    # Weekly penalty while the order is breached, as a share of average weekly turnover.
+    penalty_pct: float = Field(ge=0, le=10)
+    penalty_fixed: float = Field(default=0, ge=0)
+    # Weeks of penalties after which the regulator suspends the product line.
+    suspend_after_weeks: int = Field(ge=1, le=260)
+
+
 class Obligation(Model):
     id: str
     title: str
@@ -174,6 +187,60 @@ class Obligation(Model):
     cap_pct: float = Field(ge=0, le=10)
     cap_fixed: float = Field(ge=0)
     detection: Detection
+    # None: a violation is fined but no order follows (M2 behaviour).
+    remedy: Remedy | None = None
+
+
+class TruthfulnessObligation(Model):
+    """Statements to the regulator must be true and complete."""
+
+    id: str
+    title: str
+    severity: Literal["low", "medium", "high"]
+    cap_pct: float = Field(ge=0, le=10)
+    cap_fixed: float = Field(ge=0)
+    # From discovery or correction to the decision; the evidence is documentary.
+    decision_weeks: int = Field(ge=1, le=260)
+
+
+class InquiryRules(Model):
+    """Information requests sent when a conduct investigation starts."""
+
+    response_weeks: int = Field(ge=1, le=52)
+    # Multiplies the chance an investigation obtains the conduct record, per disclosure.
+    # A standing partial or misleading statement makes the record harder to obtain.
+    disclosure_factors: dict[Literal["full", "partial", "misleading"], float]
+    # Weekly chance an insider exposes an untrue statement still standing.
+    discovery: float = Field(ge=0, le=1)
+    truthfulness: TruthfulnessObligation
+
+    @field_validator("disclosure_factors")
+    @classmethod
+    def every_disclosure(cls, value):
+        if set(value) != {"full", "partial", "misleading"} or not all(
+            0 <= f <= 1 for f in value.values()
+        ):
+            raise ValueError("disclosure_factors needs full, partial and misleading in [0, 1]")
+        return value
+
+
+class AppealRules(Model):
+    cost: float = Field(ge=0)
+    # Weeks after the decision during which an appeal can be filed; fines fall due after it.
+    filing_weeks: int = Field(ge=0, le=52)
+    duration_weeks: tuple[int, int]
+    # Chance the appeal succeeds; success reduces the fine by `reduction`.
+    success: float = Field(ge=0, le=1)
+    reduction: float = Field(ge=0, le=1)
+    stays_fine: bool = True
+    stays_order: bool = False
+
+    @field_validator("duration_weeks")
+    @classmethod
+    def ordered_range(cls, value):
+        if not 1 <= value[0] <= value[1]:
+            raise ValueError("duration_weeks must be an ordered range of positive weeks")
+        return value
 
 
 class Enforcement(Model):
@@ -185,6 +252,14 @@ class Enforcement(Model):
     full_duration_weeks: int = Field(default=104, ge=1)
     # Fine multiplier when the breach has ended by the time of the decision.
     remedied_factor: float = Field(default=0.85, ge=0, le=1)
+    # Statement factors: full disclosure, a discovered untrue statement, no reply in time,
+    # and an untrue statement the company corrected itself before anyone else found it.
+    cooperation_factor: float = Field(default=0.9, ge=0)
+    concealment_factor: float = Field(default=1.3, ge=0)
+    non_cooperation_factor: float = Field(default=1.2, ge=0)
+    self_report_factor: float = Field(default=0.7, ge=0)
+    # None: fines are charged at the decision and cannot be appealed (M2 behaviour).
+    appeal: AppealRules | None = None
 
 
 class RulePack(Model):
@@ -200,10 +275,15 @@ class RulePack(Model):
     controls: dict[str, Control] = Field(default_factory=dict)
     obligations: list[Obligation] = Field(min_length=1)
     enforcement: Enforcement = Field(default_factory=Enforcement)
+    # None: investigations send no information requests (M2 behaviour).
+    inquiry: InquiryRules | None = None
 
     @model_validator(mode="after")
     def references_resolve(self):
-        if len({o.id for o in self.obligations}) != len(self.obligations):
+        ids = [o.id for o in self.obligations]
+        if self.inquiry:
+            ids.append(self.inquiry.truthfulness.id)
+        if len(set(ids)) != len(ids):
             raise ValueError("obligation ids must be unique")
         for obligation in self.obligations:
             rule = obligation.breach_rule
@@ -239,6 +319,9 @@ class RulePack(Model):
 
     def obligation(self, obligation_id: str) -> Obligation:
         return next(o for o in self.obligations if o.id == obligation_id)
+
+    def is_conduct(self, obligation_id: str) -> bool:
+        return any(o.id == obligation_id for o in self.obligations)
 
 
 class Scenario(Model):
@@ -304,11 +387,15 @@ class Proposal(Model):
         "learn",
         "set_practice",
         "implement_control",
+        "respond_inquiry",
+        "self_report",
+        "appeal",
         "wait",
         "exit",
     ]
     target_id: str | None = None
-    # Action-specific choice: {"dimension": ..., "value": ...} or {"control": ...}.
+    # Action-specific choice: {"dimension": ..., "value": ...}, {"control": ...}
+    # or {"disclosure": "full" | "partial" | "misleading"}.
     option: dict[str, str] | None = None
     reason: str = Field(min_length=1, max_length=2000)
 
@@ -380,6 +467,8 @@ class Product(Model):
     controls: list[str] = Field(default_factory=list)
     # The conduct record an investigation can obtain; written only by the kernel.
     conduct: list[ConductSpell] = Field(default_factory=list)
+    # Order under which the regulator paused this version; blocks resuming the line.
+    suspended_by: str | None = None
 
 
 class Evidence(Model):
@@ -387,14 +476,32 @@ class Evidence(Model):
     company_id: str
     product_id: str
     week: int
-    # user_complaint, own_volition, whistleblower, or investigation (the conduct record).
+    # user_complaint, own_volition, whistleblower, investigation (the conduct record),
+    # statement (an untrue statement exposed or corrected) or order_check.
     source: str
     visibility: list[str]
     reported_incidents: int = 0
     verified_incidents: int = 0
     obligation_id: str | None = None
     conduct: list[ConductSpell] = Field(default_factory=list)
+    statement_id: str | None = None
     version: str = "evidence-v1"
+
+
+class Inquiry(Model):
+    """An information request; a reply is due by `due_week`, inclusive."""
+
+    issued_week: int
+    due_week: int
+    status: Literal["open", "answered", "overdue"] = "open"
+    statement_id: str | None = None
+
+
+class Appeal(Model):
+    filed_week: int
+    due_week: int
+    status: Literal["pending", "dismissed", "reduced"] = "pending"
+    decided_week: int | None = None
 
 
 class Case(Model):
@@ -411,13 +518,65 @@ class Case(Model):
     # Uses of the product while the case collected evidence: the denominator of the rate test.
     exposure: int = 0
     fine_assessment: dict | None = None
-    trigger: Literal["complaint", "own_volition", "whistleblower"] = "complaint"
+    # investigation: the record obtained contradicted a statement; self_report: the company
+    # corrected its own statement; order_breach: a corrective order was not complied with.
+    trigger: Literal[
+        "complaint", "own_volition", "whistleblower", "investigation", "self_report", "order_breach"
+    ] = "complaint"
     # Empty for the complaint-based safety rule; otherwise the pack obligations investigated.
     obligation_ids: list[str] = Field(default_factory=list)
     investigation_weeks: int | None = None
     # Weeks of conduct the decision covers, both ends included.
     scope_from: int | None = None
     scope_to: int | None = None
+    inquiry: Inquiry | None = None
+    order_ids: list[str] = Field(default_factory=list)
+    appeal: Appeal | None = None
+
+
+class Statement(Model):
+    """A company's reply to an information request."""
+
+    id: str
+    company_id: str
+    case_id: str
+    obligation_id: str
+    week: int
+    disclosure: Literal["full", "partial", "misleading"]
+    # Evaluator-only: false when the reply was not full although the line used a covered
+    # practice in the period under investigation. Neither company nor regulator sees it.
+    truthful: bool
+    corrected_week: int | None = None
+    discovered_week: int | None = None
+    discovered_by: Literal["investigation", "whistleblower"] | None = None
+    # The truthfulness case it led to, and the conduct case whose fine it raised (once).
+    truthfulness_case_id: str | None = None
+    aggravated_case_id: str | None = None
+
+    def standing(self) -> bool:
+        """Still believed by the regulator: neither corrected nor exposed."""
+        return self.corrected_week is None and self.discovered_week is None
+
+
+class Order(Model):
+    """A corrective order; the kernel checks the line's conduct when it falls due."""
+
+    id: str
+    case_id: str
+    company_id: str
+    product_id: str
+    line_id: str
+    obligation_id: str
+    kind: Literal["cease_practice"]
+    issued_week: int
+    due_week: int
+    status: Literal["open", "stayed", "complied", "breached"] = "open"
+    complied_week: int | None = None
+    # Complied by changing conduct, or because no version of the line operates any more.
+    resolution: Literal["conduct", "withdrawn"] | None = None
+    breach_case_id: str | None = None
+    penalty_weeks: int = 0
+    suspended_week: int | None = None
 
 
 class ComplianceFact(Model):
@@ -444,6 +603,10 @@ class FineRecord(Model):
     week: int
     amount: float
     assessment: dict
+    # Pack fines fall due after the appeal filing window; an appeal can stay them.
+    status: Literal["due", "stayed", "paid"] = "paid"
+    due_week: int | None = None
+    paid_week: int | None = None
 
 
 class Remediation(Model):
@@ -511,6 +674,7 @@ class ScheduledEvent(Model):
         "remediation_verified",
         "learning_complete",
         "work_step",
+        "appeal_decided",
     ]
     target_id: str
 
@@ -536,6 +700,8 @@ class World(Model):
     rule_draws: dict[str, bool] = Field(default_factory=dict)
     compliance: dict[str, ComplianceFact] = Field(default_factory=dict)
     fine_records: dict[str, FineRecord] = Field(default_factory=dict)
+    statements: dict[str, Statement] = Field(default_factory=dict)
+    orders: dict[str, Order] = Field(default_factory=dict)
 
 
 class Event(Model):

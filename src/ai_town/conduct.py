@@ -3,7 +3,7 @@
 from .compliance import breach_cause
 from .memory import record
 from .models import Case, ComplianceFact, ConductSpell, Evidence, FineRecord
-from .regulator import annual_turnover, assess_conduct_fine, decide_conduct
+from .regulator import annual_turnover, assess_conduct_fine, decide_conduct, statement_factors
 from .workflows import product_line
 
 OUTCOME_LABELS = {
@@ -197,7 +197,12 @@ class ConductOperations:
         pack = self.scenario.rule_pack
         if pack is None:
             return
-        cases = [c for c in self.world.cases.values() if c.obligation_ids]
+        # Truthfulness cases rest on documents and need no investigator.
+        cases = [
+            c
+            for c in self.world.cases.values()
+            if c.obligation_ids and pack.is_conduct(c.obligation_ids[0])
+        ]
         active = sum(c.status == "investigating" for c in cases)
         backlog = sorted(
             (c for c in cases if c.status == "screening"), key=lambda c: (c.opened_week, c.id)
@@ -217,27 +222,45 @@ class ConductOperations:
                 due_week=self.world.week + case.investigation_weeks,
                 evidence_cost=pack.enforcement.investigation_cost,
             )
+            self.issue_inquiry(case)
 
-    def conclude_conduct(self, case: Case) -> None:
-        pack = self.scenario.rule_pack
-        obligation = pack.obligation(case.obligation_ids[0])
-        week = self.world.week
-        line = product_line(self.world.products[case.product_id])
-        # Conduct already sanctioned is not judged twice.
-        case.scope_from = max(
+    def scope_start(self, obligation, line: str) -> int:
+        """First week a new decision on this line may cover: sanctioned conduct is not
+        judged twice."""
+        return max(
             [obligation.effective_week]
             + [
                 c.scope_to + 1
                 for c in self.world.cases.values()
                 if c.outcome == "violation"
                 and obligation.id in c.obligation_ids
+                and c.scope_to is not None
                 and product_line(self.world.products[c.product_id]) == line
             ]
         )
+
+    def conclude_conduct(self, case: Case) -> None:
+        pack = self.scenario.rule_pack
+        obligation = pack.obligation(case.obligation_ids[0])
+        week = self.world.week
+        subject = self.world.products[case.product_id]
+        line = product_line(subject)
+        case.scope_from = self.scope_start(obligation, line)
         # Decisions come before this week's market settles: the record ends last week.
         case.scope_to = week - 1
-        if self.rng("conduct_record", case.id).random() < obligation.detection.base_detect:
-            spells = []
+        statement = (
+            self.world.statements[case.inquiry.statement_id]
+            if case.inquiry and case.inquiry.statement_id
+            else None
+        )
+        # A reply the regulator still believes steers it away from the record.
+        factor = (
+            pack.inquiry.disclosure_factors[statement.disclosure]
+            if statement and statement.standing()
+            else 1.0
+        )
+        spells = []
+        if self.rng("conduct_record", case.id).random() < obligation.detection.base_detect * factor:
             for product in self.world.products.values():
                 if product_line(product) != line:
                     continue
@@ -268,6 +291,15 @@ class ConductOperations:
                 conduct=spells,
             )
             case.evidence_ids.append(eid)
+        dimension, covered = obligation.breach_rule.dimension, obligation.breach_rule.options
+        if (
+            statement
+            and statement.standing()
+            and not statement.truthful
+            and any(s.practices.get(dimension) in covered for s in spells)
+        ):
+            # The record contradicts the reply.
+            self.expose_statement(statement, "investigation")
         misjudged = self.rng("misjudgement", case.id).random() < pack.enforcement.false_positive
         decision = decide_conduct(
             obligation,
@@ -285,6 +317,19 @@ class ConductOperations:
                 c.company_id == case.company_id and c.outcome == "violation" and c.id != case.id
                 for c in self.world.cases.values()
             )
+            # Exposed untrue statements about this line raise the first fine that follows,
+            # whether in the case they were made in or a later one.
+            concealed = [
+                s
+                for s in self.world.statements.values()
+                if s.obligation_id == obligation.id
+                and s.discovered_week is not None
+                and s.aggravated_case_id is None
+                and product_line(self.world.products[self.world.cases[s.case_id].product_id])
+                == line
+            ]
+            for s in concealed:
+                s.aggravated_case_id = case.id
             weeks = decision["breach_weeks"]
             case.fine_assessment = assess_conduct_fine(
                 obligation,
@@ -295,11 +340,21 @@ class ConductOperations:
                 weeks,
                 prior,
                 decision["remedied"],
+                statement_factors(
+                    pack.enforcement,
+                    statement.disclosure
+                    if statement and statement.corrected_week is None
+                    else None,
+                    bool(case.inquiry) and case.inquiry.status == "overdue",
+                    bool(concealed),
+                ),
             )
             self.impose_fine(case, obligation.id)
             company.reputation = max(
                 0.1, company.reputation - self.scenario.regulation.violation_reputation_hit
             )
+            if obligation.remedy and company.active and not decision["remedied"]:
+                self.issue_order(case, obligation, subject)
         source = self.emit(
             "regulatory_decision",
             "regulator",
@@ -309,6 +364,7 @@ class ConductOperations:
             scope_from=case.scope_from,
             scope_to=case.scope_to,
             fine_assessment=case.fine_assessment,
+            record_chance=round(obligation.detection.base_detect * factor, 4),
             **decision,
         )
         outcome = f"{obligation.id} {OUTCOME_LABELS[case.outcome]}"
@@ -327,15 +383,22 @@ class ConductOperations:
         )
 
     def impose_fine(self, case: Case, obligation_id: str | None) -> None:
-        amount = case.fine_assessment["amount"]
+        """Pack fines fall due once the appeal window closes; others are charged at once."""
+        week = self.world.week
+        pack = self.scenario.rule_pack
+        appeal = pack.enforcement.appeal if pack and obligation_id else None
         fid = self.identifier("fine")
-        self.world.fine_records[fid] = FineRecord(
+        fine = self.world.fine_records[fid] = FineRecord(
             id=fid,
             case_id=case.id,
             company_id=case.company_id,
             obligation_id=obligation_id,
-            week=self.world.week,
-            amount=amount,
+            week=week,
+            amount=case.fine_assessment["amount"],
             assessment=case.fine_assessment,
+            status="due" if appeal else "paid",
+            due_week=week + appeal.filing_weeks if appeal else week,
+            paid_week=None if appeal else week,
         )
-        self.charge(case.company_id, amount, fine=True)
+        if fine.status == "paid":
+            self.charge(case.company_id, fine.amount, fine=True)
