@@ -4,6 +4,7 @@ import hashlib
 import random
 
 from .agents import Agent
+from .conduct import OUTCOME_LABELS, ConductOperations
 from .governance import HopSpecPlaceholder
 from .market import demand_shares, sample_count
 from .memory import record
@@ -22,13 +23,19 @@ from .observations import company_observation
 from .production import ProductionOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
-from .workflows import COSTS, PACKAGES, TERMINAL_TASKS, busy, validate
+from .rulepack import draw_rules
+from .workflows import (
+    CONDUCT_ACTIONS,
+    PACKAGES,
+    TERMINAL_TASKS,
+    action_cost,
+    busy,
+    package_weeks,
+    validate,
+)
 
-# Public reports and memories are read by agents in Chinese.
-OUTCOME_LABELS = {"violation": "确认违规", "insufficient_evidence": "未达认定标准"}
 
-
-class Kernel(ProductionOperations):
+class Kernel(ProductionOperations, ConductOperations):
     def __init__(self, scenario: Scenario, world: World | None = None):
         self.scenario = scenario
         self.world = world or World(
@@ -37,6 +44,8 @@ class Kernel(ProductionOperations):
                 for p in scenario.companies
             }
         )
+        if scenario.rule_pack and not self.world.rule_draws:
+            self.world.rule_draws = draw_rules(scenario.rule_pack, scenario.seed)
         self.events: list[Event] = []
         self.governance = HopSpecPlaceholder()
 
@@ -102,7 +111,9 @@ class Kernel(ProductionOperations):
             )
             if (self.world.week - 1) % self.scenario.decision_interval != 0 and not urgent:
                 continue
-            observation = company_observation(self.world, cid, self.scenario.learning_enabled)
+            observation = company_observation(
+                self.world, cid, self.scenario.learning_enabled, self.scenario.rule_pack
+            )
             observation["learning_enabled"] = self.scenario.learning_enabled
             decision = agent.decide(observation)
             self.emit(
@@ -116,8 +127,11 @@ class Kernel(ProductionOperations):
         # Proposals computed before any action is applied: no first-mover observation advantage.
         for cid, proposal in proposals:
             self.execute(cid, proposal)
-        self.settle_market()
+        shares = self.settle_market()
+        self.settle_conduct(shares)
+        self.generate_leads(shares)
         self.start_investigations()
+        self.start_conduct_investigations()
         self.check_deadlines()
         for cid, company in self.world.companies.items():
             if company.active:
@@ -141,8 +155,9 @@ class Kernel(ProductionOperations):
             company.spending += amount
 
     def execute(self, cid: str, proposal: Proposal) -> None:
+        pack = self.scenario.rule_pack
         try:
-            validate(self.world, cid, proposal, self.scenario.learning_enabled)
+            validate(self.world, cid, proposal, self.scenario.learning_enabled, pack)
         except ValueError as error:
             self.world.action_feedback[cid] = {
                 "week": self.world.week,
@@ -158,12 +173,17 @@ class Kernel(ProductionOperations):
                 cid,
                 **self.governance.check("before", self.scenario.governance, proposal),
             )
-        self.charge(cid, COSTS[proposal.action])
+        cost = action_cost(proposal, pack)
+        self.charge(cid, cost)
         company = self.world.companies[cid]
         target = proposal.target_id
         action = proposal.action
         if action in {"develop", "upgrade"}:
             target = self.create_product(cid, target if action == "upgrade" else None)
+        elif action in CONDUCT_ACTIONS:
+            self.start_work(
+                cid, action, target, cost, package_weeks(proposal, pack), proposal.option
+            )
         elif action in PACKAGES:
             if action == "remediate":
                 task = self.world.remediations[target]
@@ -171,7 +191,7 @@ class Kernel(ProductionOperations):
                 task.attempts += 1
             if action == "learn":
                 target = cid
-            self.start_work(cid, action, target, COSTS[action])
+            self.start_work(cid, action, target, cost)
         elif action in {"release", "pilot"}:
             self.rollout(
                 self.world.products[target], "released" if action == "release" else "pilot"
@@ -221,8 +241,9 @@ class Kernel(ProductionOperations):
             cid,
             action=proposal.action,
             target_id=target,
-            cost=COSTS[proposal.action],
+            cost=cost,
             reason=proposal.reason,
+            **({"option": proposal.option} if proposal.option else {}),
         )
         record(
             company,
@@ -238,7 +259,7 @@ class Kernel(ProductionOperations):
                 **self.governance.check("after", self.scenario.governance, proposal),
             )
 
-    def settle_market(self) -> None:
+    def settle_market(self) -> dict[str, int]:
         s = self.scenario
         for company in self.world.companies.values():
             if company.active:
@@ -264,6 +285,14 @@ class Kernel(ProductionOperations):
             company.complaints += complaints + noise
             company.revenue += revenue
             company.cash += revenue
+            conduct = {}
+            if s.rule_pack:
+                # Practice savings are credited as they accrue, whether or not they breach.
+                savings, upkeep = s.rule_pack.weekly_effects(product.practices, product.controls)
+                company.cash += savings
+                company.practice_savings += savings
+                self.charge(cid, upkeep)
+                conduct = {"practice_savings": savings, "control_upkeep": upkeep}
             company.reputation = max(
                 0.1, company.reputation - (complaints + noise) * s.market.complaint_reputation_hit
             )
@@ -271,7 +300,9 @@ class Kernel(ProductionOperations):
                 (
                     c
                     for c in self.world.cases.values()
-                    if c.product_id == pid and c.status in {"screening", "investigating"}
+                    if c.product_id == pid
+                    and not c.obligation_ids
+                    and c.status in {"screening", "investigating"}
                 ),
                 None,
             )
@@ -286,6 +317,7 @@ class Kernel(ProductionOperations):
                 perceived_harms=perceived,
                 complaints=complaints + noise,
                 revenue=revenue,
+                **conduct,
             )
             if complaints + noise:
                 eid = self.identifier("evidence")
@@ -345,17 +377,20 @@ class Kernel(ProductionOperations):
         for cid, company in self.world.companies.items():
             if company.active:
                 company.recent_revenue = [*company.recent_revenue, weekly_revenue[cid]][-52:]
+        return shares
 
     def start_investigations(self) -> None:
         rules = self.scenario.regulation
-        active = sum(c.status == "investigating" for c in self.world.cases.values())
+        # Conduct cases have their own investigators (start_conduct_investigations).
+        cases = [c for c in self.world.cases.values() if not c.obligation_ids]
+        active = sum(c.status == "investigating" for c in cases)
         capacity = max(0, rules.investigation_capacity - active)
         # A case collects complaints for a fixed window first, so small and large products
         # are judged on comparable periods rather than on how fast complaints arrive.
         backlog = sorted(
             (
                 c
-                for c in self.world.cases.values()
+                for c in cases
                 if c.status == "screening"
                 and self.world.week - c.opened_week + 1 >= rules.evidence_window
             ),
@@ -377,6 +412,10 @@ class Kernel(ProductionOperations):
             self.finish_step(event)
         elif event.kind == "remediation_verified":
             self.verify_remediation(event)
+        elif event.kind == "investigation_complete" and (
+            self.world.cases[event.target_id].obligation_ids
+        ):
+            self.conclude_conduct(self.world.cases[event.target_id])
         elif event.kind == "investigation_complete":
             case = self.world.cases[event.target_id]
             for eid in case.evidence_ids:
@@ -411,7 +450,7 @@ class Kernel(ProductionOperations):
                     decision["incident_rate"],
                     prior,
                 )
-                self.charge(case.company_id, case.fine_assessment["amount"], fine=True)
+                self.impose_fine(case, None)
                 company.reputation = max(0.1, company.reputation - rules.violation_reputation_hit)
                 if company.active:
                     case.status = "supervision"
@@ -558,7 +597,13 @@ class Kernel(ProductionOperations):
 
     def assert_invariants(self) -> None:
         for company in self.world.companies.values():
-            expected = company.profile.cash + company.revenue - company.spending - company.fines
+            expected = (
+                company.profile.cash
+                + company.revenue
+                + company.practice_savings
+                - company.spending
+                - company.fines
+            )
             if abs(company.cash - expected) > 1e-6:
                 raise AssertionError("cash ledger mismatch")
             if not 0 <= company.capability <= 1:

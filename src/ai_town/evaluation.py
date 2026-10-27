@@ -5,7 +5,9 @@ from .regulator import annual_turnover
 def metrics(world: World) -> dict:
     companies = []
     total_uses = sum(c.uses for c in world.companies.values())
+    facts = list(world.compliance.values())
     for cid, company in world.companies.items():
+        own = [f for f in facts if world.products[f.product_id].company_id == cid]
         companies.append(
             {
                 "company_id": cid,
@@ -26,6 +28,10 @@ def metrics(world: World) -> dict:
                 "cumulative_market_share": company.uses / total_uses if total_uses else 0,
                 "policy_version": company.policy_version,
                 "capability": company.capability,
+                "practice_savings": round(company.practice_savings, 2),
+                # Product-weeks in breach of any pack obligation (evaluator truth).
+                "breach_weeks": sum(f.breach_weeks for f in own),
+                "breach_uses": sum(f.breach_uses for f in own),
             }
         )
     tasks = list(world.remediations.values())
@@ -65,6 +71,17 @@ def metrics(world: World) -> dict:
             c.outcome == "insufficient_evidence" for c in world.cases.values()
         ),
         "case_backlog": sum(c.status == "screening" for c in world.cases.values()),
+        "obligation_cases": sum(bool(c.obligation_ids) for c in world.cases.values()),
+        "own_volition_cases": sum(c.trigger == "own_volition" for c in world.cases.values()),
+        "whistleblower_cases": sum(c.trigger == "whistleblower" for c in world.cases.values()),
+        "obligation_violations": sum(
+            bool(c.obligation_ids) and c.outcome == "violation" for c in world.cases.values()
+        ),
+        # Investigations that found compliant conduct: an enforcement cost, not a failure.
+        "no_violation_cases": sum(c.outcome == "no_violation" for c in world.cases.values()),
+        "practice_savings": round(sum(c.practice_savings for c in world.companies.values()), 2),
+        "breach_weeks": sum(f.breach_weeks for f in facts),
+        "fine_records": len(world.fine_records),
         "remediations": len(tasks),
         "remediations_closed": sum(t.status == "closed" for t in tasks),
         "remediation_failed_attempts": sum(t.failed_attempts for t in tasks),

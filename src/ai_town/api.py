@@ -87,8 +87,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/runs/{run_id}/companies/{company_id}/observation")
     def observation(run_id: str, company_id: str):
-        learning_enabled = service.store.get(run_id)["config"]["learning_enabled"]
-        return company_observation(service.store.snapshot(run_id), company_id, learning_enabled)
+        scenario = Scenario.model_validate(service.store.get(run_id)["config"])
+        return company_observation(
+            service.store.snapshot(run_id),
+            company_id,
+            scenario.learning_enabled,
+            scenario.rule_pack,
+        )
 
     @app.get("/runs/{run_id}/metrics")
     def get_metrics(run_id: str):

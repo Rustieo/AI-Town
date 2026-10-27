@@ -27,8 +27,12 @@ def demand_shares(world: World, scenario: Scenario) -> dict[str, int]:
             if product.status == "pilot"
             else (1 - scenario.workflow.pilot_fraction if has_pilot else 1)
         )
+        quality = product.quality
+        if scenario.rule_pack:
+            # Practice benefits such as offshore support make the product more attractive.
+            quality = min(1, quality + scenario.rule_pack.quality_bonus(product.practices))
         weights[product.id] = (
-            max(0.01, product.quality * world.companies[product.company_id].reputation)
+            max(0.01, quality * world.companies[product.company_id].reputation)
             * fraction
             / len(company_lines[product.company_id])
         )

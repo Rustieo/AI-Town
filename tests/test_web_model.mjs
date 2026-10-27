@@ -217,3 +217,86 @@ test("production progress and remediation acceptance remain distinct in the UI",
   assert.match(describeEvent(verification, world).text, /验收通过/);
   assert.equal(describeEvent(verification, world).category, "regulation");
 });
+
+test("obligation cases, practice changes and evaluator facts are described", () => {
+  const pack = {
+    dimensions: {
+      data_access: { options: { transfer: { label: "传输至第三国 X 存储" } } },
+    },
+    controls: { transfer_assessment: { label: "传输影响评估" } },
+  };
+  const at = (kind, data, actor = "regulator") => ({ week: 2, actor, kind, data });
+  const opened = describeEvent(
+    at("case_opened", {
+      case_id: "case9",
+      company_id: "custom",
+      product_id: "p1",
+      trigger: "whistleblower",
+      obligation_id: "R-46",
+    }),
+    world,
+  );
+  assert.equal(opened.label, "内部举报");
+  assert.match(opened.text, /研发 <团队>.*case9.*R-46/);
+  const decision = describeEvent(
+    at("regulatory_decision", {
+      case_id: "case9",
+      company_id: "custom",
+      obligation_id: "R-46",
+      outcome: "violation",
+      breach_weeks: 120,
+      remedied: true,
+      fine_assessment: { amount: 80 },
+    }),
+    world,
+  );
+  assert.match(decision.text, /R-46.*确认违规.*违规 120 周，已停止.*罚款 80/);
+  const cleared = describeEvent(
+    at("regulatory_decision", {
+      case_id: "case9",
+      company_id: "custom",
+      obligation_id: "R-46",
+      outcome: "no_violation",
+      fine_assessment: null,
+    }),
+    world,
+  );
+  assert.match(cleared.text, /未发现违规，结案/);
+  const practice = at(
+    "practice_changed",
+    { product_id: "p1", dimension: "data_access", value: "transfer" },
+    "custom",
+  );
+  assert.match(describeEvent(practice, world, pack).text, /传输至第三国 X 存储/);
+  // Without the run's pack the code itself is shown.
+  assert.match(describeEvent(practice, world).text, /transfer/);
+  const control = at(
+    "control_implemented",
+    { product_id: "p1", control: "transfer_assessment" },
+    "custom",
+  );
+  assert.match(describeEvent(control, world, pack).text, /传输影响评估/);
+  const fact = describeEvent(
+    at(
+      "compliance_changed",
+      {
+        line_id: "p1",
+        company_id: "custom",
+        obligation_id: "R-46",
+        breach: true,
+        cause: "control_not_accepted",
+      },
+      "kernel",
+    ),
+    world,
+  );
+  assert.equal(fact.label, "合规事实");
+  assert.match(fact.text, /^研发 <团队> · 仅评估方可见.*保障措施不被认可/);
+  const flows = exchangesFor(world, [
+    at("case_opened", { case_id: "case9", company_id: "custom", trigger: "whistleblower" }),
+  ]);
+  assert.deepEqual(
+    flows.map((f) => [f.from, f.to, f.label]),
+    [["company", "regulator", "内部举报"]],
+  );
+});

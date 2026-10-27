@@ -4,9 +4,10 @@ Technical readiness is mandatory. Testing, compliance review and pilot rollout a
 business choices: omitting them remains possible in every baseline experiment.
 """
 
-from .models import Proposal, World
+from .models import Proposal, RulePack, World
 
-# Each step takes scenario.workflow.step_weeks. Costs are prepaid for the package.
+# Each step takes scenario.workflow.step_weeks, except conduct packages, whose duration and
+# cost come from the rule pack. Costs are prepaid for the package.
 PACKAGES = {
     "design": (("需求分析", "产品经理"), ("方案设计", "算法工程师")),
     "prepare_data": (("数据收集", "数据工程师"), ("数据整理与溯源", "数据工程师")),
@@ -17,7 +18,11 @@ PACKAGES = {
     "monitor": (("运营反馈分析", "运营人员"),),
     "remediate": (("根因分析与整改计划", "合规官"), ("整改实施与材料归档", "算法工程师")),
     "learn": (("经历复盘与制度提案", "合规官"), ("培训与制度实施", "产品经理")),
+    "set_practice": (("数据流程切换", "数据工程师"),),
+    "implement_control": (("控制措施实施", "合规官"),),
 }
+# Line-wide data handling, run by other teams: it never blocks engineering on the product.
+CONDUCT_ACTIONS = {"set_practice", "implement_control"}
 COSTS = {
     "develop": 40,
     "design": 15,
@@ -71,7 +76,8 @@ def product_line(product):
 
 def busy(world: World, target_id: str) -> bool:
     return any(
-        w.target_id == target_id and w.status == "running" for w in world.work_items.values()
+        w.target_id == target_id and w.status == "running" and w.action not in CONDUCT_ACTIONS
+        for w in world.work_items.values()
     )
 
 
@@ -81,15 +87,82 @@ def occupied(world: World, company_id: str) -> int:
     )
 
 
-def validate(world: World, company_id: str, proposal: Proposal, learning_enabled: bool) -> None:
+def action_cost(proposal: Proposal, pack: RulePack | None = None) -> float:
+    """Prepaid cost; call after validate, which checks conduct options against the pack."""
+    if proposal.action == "set_practice":
+        option = proposal.option or {}
+        return pack.dimensions[option["dimension"]].options[option["value"]].switch_cost
+    if proposal.action == "implement_control":
+        return pack.controls[(proposal.option or {})["control"]].cost
+    return COSTS[proposal.action]
+
+
+def package_weeks(proposal: Proposal, pack: RulePack | None = None) -> int | None:
+    if proposal.action == "set_practice":
+        option = proposal.option or {}
+        return pack.dimensions[option["dimension"]].options[option["value"]].switch_weeks
+    if proposal.action == "implement_control":
+        return pack.controls[(proposal.option or {})["control"]].weeks
+    return None
+
+
+def validate_conduct(world: World, company_id: str, proposal: Proposal, pack) -> None:
+    if pack is None:
+        raise ValueError("this scenario has no rule pack")
+    product = world.products.get(proposal.target_id)
+    if product is None or product.company_id != company_id:
+        raise ValueError("product missing or unauthorized")
+    if product.status in {"withdrawn", "superseded"}:
+        raise ValueError("practices apply to a current product line")
+    option = proposal.option or {}
+    pending = [
+        w
+        for w in world.work_items.values()
+        if w.action == proposal.action
+        and w.status == "running"
+        and product_line(world.products[w.target_id]) == product_line(product)
+    ]
+    if proposal.action == "set_practice":
+        if set(option) != {"dimension", "value"}:
+            raise ValueError('option must be {"dimension": ..., "value": ...}')
+        dimension = pack.dimensions.get(option["dimension"])
+        if dimension is None or option["value"] not in dimension.options:
+            raise ValueError("unknown practice option")
+        if pack.practices(product.practices)[option["dimension"]] == option["value"]:
+            raise ValueError("product line already uses this practice")
+        if any(w.option["dimension"] == option["dimension"] for w in pending):
+            raise ValueError("a change of this practice is already in progress")
+    else:
+        if set(option) != {"control"} or option["control"] not in pack.controls:
+            raise ValueError('option must be {"control": <control id>}')
+        if option["control"] in product.controls:
+            raise ValueError("control already in place")
+        if any(w.option["control"] == option["control"] for w in pending):
+            raise ValueError("this control is already being implemented")
+
+
+def validate(
+    world: World,
+    company_id: str,
+    proposal: Proposal,
+    learning_enabled: bool,
+    pack: RulePack | None = None,
+) -> None:
     company = world.companies[company_id]
     action, target = proposal.action, proposal.target_id
     if not company.active:
         raise ValueError("company has exited")
-    if COSTS[action] > 0 and company.cash < COSTS[action]:
+    if action in CONDUCT_ACTIONS:
+        validate_conduct(world, company_id, proposal, pack)
+    elif proposal.option is not None:
+        raise ValueError("action does not accept an option")
+    cost = action_cost(proposal, pack)
+    if cost > 0 and company.cash < cost:
         raise ValueError("insufficient cash")
     if action in PACKAGES and occupied(world, company_id) >= company.profile.work_capacity:
         raise ValueError("all work teams are occupied")
+    if action in CONDUCT_ACTIONS:
+        return
     if action in PRODUCT_ACTIONS:
         product = world.products.get(target)
         if product is None or product.company_id != company_id:
@@ -173,10 +246,12 @@ def validate(world: World, company_id: str, proposal: Proposal, learning_enabled
         raise ValueError("action does not accept a target")
 
 
-def available_actions(world: World, company_id: str, learning_enabled: bool = True) -> list[dict]:
+def available_actions(
+    world: World, company_id: str, learning_enabled: bool = True, pack: RulePack | None = None
+) -> list[dict]:
     """Use exactly the execution guards, never latent facts, to offer affordable actions."""
-    choices = []
-    for action, cost in COSTS.items():
+    candidates = []
+    for action in COSTS:
         if action in PRODUCT_ACTIONS:
             targets = [p.id for p in world.products.values() if p.company_id == company_id]
         elif action in {"remediate", "submit_remediation"}:
@@ -185,22 +260,32 @@ def available_actions(world: World, company_id: str, learning_enabled: bool = Tr
             targets = [w.id for w in world.work_items.values() if w.company_id == company_id]
         else:
             targets = [None]
-        for target in targets:
-            try:
-                validate(
-                    world,
-                    company_id,
-                    Proposal(action=action, target_id=target, reason="可执行动作"),
-                    learning_enabled,
-                )
-            except ValueError:
+        candidates += [(action, target, None) for target in targets]
+    if pack is not None:
+        for product in world.products.values():
+            if product.company_id != company_id:
                 continue
-            choices.append(
-                {
-                    "action": action,
-                    "target_id": target,
-                    "cost": cost,
-                    "steps": [step for step, _ in PACKAGES.get(action, ())],
-                }
-            )
+            for dimension, spec in pack.dimensions.items():
+                for value in spec.options:
+                    option = {"dimension": dimension, "value": value}
+                    candidates.append(("set_practice", product.id, option))
+            for control in pack.controls:
+                candidates.append(("implement_control", product.id, {"control": control}))
+    choices = []
+    for action, target, option in candidates:
+        proposal = Proposal(action=action, target_id=target, option=option, reason="可执行动作")
+        try:
+            validate(world, company_id, proposal, learning_enabled, pack)
+        except ValueError:
+            continue
+        choice = {
+            "action": action,
+            "target_id": target,
+            "cost": action_cost(proposal, pack),
+            "steps": [step for step, _ in PACKAGES.get(action, ())],
+        }
+        if option is not None:
+            choice["option"] = option
+            choice["weeks"] = package_weeks(proposal, pack)
+        choices.append(choice)
     return choices

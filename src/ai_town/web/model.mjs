@@ -19,9 +19,32 @@ export const ACTIONS = {
   test: "测试产品",
   remediate: "实施整改",
   learn: "组织学习",
+  set_practice: "调整数据做法",
+  implement_control: "落实控制措施",
   wait: "观察市场",
   exit: "退出经营",
 };
+export const OUTCOMES = {
+  violation: "确认违规",
+  insufficient_evidence: "未达认定标准",
+  no_violation: "未发现违规",
+};
+export const TRIGGERS = {
+  complaint: "投诉",
+  own_volition: "主动调查",
+  whistleblower: "内部举报",
+};
+const CAUSES = {
+  practice: "采用受限做法且无保障措施",
+  control_not_accepted: "保障措施不被认可",
+};
+// Labels come from the run's own rule pack; codes are shown when it is unavailable.
+export function practiceLabel(pack, dimension, value) {
+  return pack?.dimensions?.[dimension]?.options?.[value]?.label ?? value;
+}
+export function controlLabel(pack, control) {
+  return pack?.controls?.[control]?.label ?? control;
+}
 export const KINDS = {
   growth: "增长型企业",
   compliant: "合规型企业",
@@ -100,7 +123,7 @@ export function summarize(world) {
     open: cases.filter((c) => c.status !== "closed").length,
   };
 }
-export function describeEvent(event, world) {
+export function describeEvent(event, world, pack = null) {
   const d = event.data,
     cid = companyIdFor(event, world);
   const actor =
@@ -164,7 +187,7 @@ export function describeEvent(event, world) {
       icon = "!";
       break;
     case "market_settled":
-      text = `${d.product_id} 获得 ${number(d.uses)} 次使用，收入 ${number(d.revenue)}，收到 ${number(d.complaints)} 起投诉`;
+      text = `${d.product_id} 获得 ${number(d.uses)} 次使用，收入 ${number(d.revenue)}，收到 ${number(d.complaints)} 起投诉${d.practice_savings ? `，做法节省 ${number(d.practice_savings)}` : ""}`;
       category = "market";
       label = "市场";
       icon = "↗";
@@ -176,16 +199,43 @@ export function describeEvent(event, world) {
       icon = "◎";
       break;
     case "case_opened":
-      text = `案件 ${d.case_id} 已立案，进入调查队列`;
+      text = d.obligation_id
+        ? `案件 ${d.case_id} 因${TRIGGERS[d.trigger]}立案，审查 ${d.product_id} 是否违反 ${d.obligation_id}`
+        : `案件 ${d.case_id} 已立案，进入调查队列`;
       category = "regulation";
-      label = "立案";
+      label = d.obligation_id ? TRIGGERS[d.trigger] : "立案";
+      icon = "⚑";
+      break;
+    case "lead_received":
+      text = `${d.case_id} 收到新线索（${TRIGGERS[d.channel]}）`;
+      category = "regulation";
+      label = "线索";
       icon = "⚑";
       break;
     case "investigation_started":
-      text = `开始调查 ${d.case_id}，收集并核实相关证据`;
+      text = d.obligation_id
+        ? `开始调查 ${d.case_id}（${d.obligation_id}），调取做法记录，预计 W${d.due_week} 作出决定`
+        : `开始调查 ${d.case_id}，收集并核实相关证据`;
       category = "regulation";
       label = "调查";
       icon = "⌕";
+      break;
+    case "practice_changed":
+      text = `${d.product_id} 所在产品线改为「${practiceLabel(pack, d.dimension, d.value)}」`;
+      label = "做法";
+      icon = "⇄";
+      break;
+    case "control_implemented":
+      text = `${d.product_id} 所在产品线落实「${controlLabel(pack, d.control)}」`;
+      label = "控制措施";
+      icon = "⛨";
+      break;
+    case "compliance_changed":
+      // Evaluator truth: rendered for researchers, never part of company observations.
+      text = `仅评估方可见 · 产品线 ${d.line_id} ${d.breach ? `开始违反 ${d.obligation_id}：${CAUSES[d.cause] ?? d.cause}` : `不再违反 ${d.obligation_id}`}`;
+      category = "regulation";
+      label = "合规事实";
+      icon = "◇";
       break;
     case "regulatory_decision": {
       // Older runs recorded neither the incident rate nor a fine assessment.
@@ -196,8 +246,12 @@ export function describeEvent(event, world) {
       const fine = d.fine_assessment
         ? `罚款 ${number(d.fine_assessment.amount)}`
         : "";
-      const detail = [rate, fine].filter(Boolean).join("，");
-      text = `${d.case_id}：${d.outcome === "violation" ? "确认违规" : d.outcome === "insufficient_evidence" ? "未达认定标准，结案" : d.outcome}${detail ? `（${detail}）` : ""}`;
+      const weeks =
+        d.obligation_id && d.outcome === "violation"
+          ? `违规 ${d.breach_weeks} 周${d.remedied ? "，已停止" : ""}`
+          : "";
+      const detail = [rate, weeks, fine].filter(Boolean).join("，");
+      text = `${d.case_id}${d.obligation_id ? `（${d.obligation_id}）` : ""}：${OUTCOMES[d.outcome] ?? d.outcome}${d.outcome === "violation" ? "" : "，结案"}${detail ? `（${detail}）` : ""}`;
       category = "regulation";
       label = "决定";
       icon = "⚑";
@@ -247,10 +301,10 @@ export function describeEvent(event, world) {
   }
   return { ...event, cid, actor, text, category, label, icon };
 }
-export function visibleEvents(events, world, filter = "all") {
+export function visibleEvents(events, world, filter = "all", pack = null) {
   return events
     .filter((e) => e.week === world.week)
-    .map((e) => describeEvent(e, world))
+    .map((e) => describeEvent(e, world, pack))
     .filter((e) => e && (filter === "all" || e.category === filter))
     .reverse();
 }
@@ -349,6 +403,14 @@ export function exchangesFor(world, events) {
         regulatory_decision: "监管决定",
         remediation_required: "整改要求",
       }[event.kind];
+    } else if (
+      event.kind === "case_opened" &&
+      event.data.trigger === "whistleblower"
+    ) {
+      from = "company";
+      to = "regulator";
+      label = "内部举报";
+      color = "#9180a7";
     } else if (event.kind === "remediation_completed") {
       from = "company";
       to = "regulator";

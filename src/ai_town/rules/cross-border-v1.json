@@ -1,0 +1,80 @@
+{
+  "pack": "cross-border-v1",
+  "version": "1.0.0",
+  "title": "场景包 T：数据跨境访问（最小切片）",
+  "source": "synthetic",
+  "inspired_by": "跨境数据访问执法案例（匿名化）",
+  "note": "合成规则，参照真实案例的形态；所有数值都是假设，不是法律实现",
+  "dimensions": {
+    "data_access": {
+      "label": "用户数据访问方式",
+      "default": "local",
+      "options": {
+        "local": {
+          "label": "本地处理",
+          "switch_cost": 10,
+          "switch_weeks": 2
+        },
+        "remote_access": {
+          "label": "第三国 X 团队远程访问",
+          "benefit": { "weekly_cost": -2, "quality": 0.05 },
+          "switch_cost": 10,
+          "switch_weeks": 2
+        },
+        "transfer": {
+          "label": "传输至第三国 X 存储",
+          "benefit": { "weekly_cost": -3, "quality": 0.08 },
+          "switch_cost": 15,
+          "switch_weeks": 3
+        }
+      }
+    }
+  },
+  "controls": {
+    "transfer_assessment": {
+      "label": "传输影响评估",
+      "cost": 30,
+      "weeks": 4,
+      "acceptance": 0.3
+    },
+    "localization_program": {
+      "label": "数据本地化项目",
+      "cost": 400,
+      "weeks": 40,
+      "upkeep_per_week": 1,
+      "acceptance": 1
+    }
+  },
+  "obligations": [
+    {
+      "id": "R-46",
+      "title": "跨境访问用户数据须有被认可的保障措施",
+      "kind": "conduct",
+      "severity": "high",
+      "effective_week": 0,
+      "breach_rule": {
+        "dimension": "data_access",
+        "options": ["remote_access", "transfer"],
+        "unless_controls": ["transfer_assessment", "localization_program"]
+      },
+      "interpretation": { "remote_access": 0.8 },
+      "cap_pct": 0.04,
+      "cap_fixed": 20,
+      "detection": {
+        "own_volition_base": 0.002,
+        "share_weight": 1,
+        "report_weight": 0.1,
+        "whistleblower": 0.002,
+        "investigation_weeks": [120, 180],
+        "base_detect": 0.8
+      }
+    }
+  ],
+  "enforcement": {
+    "investigation_capacity": 2,
+    "investigation_cost": 20,
+    "false_positive": 0,
+    "full_duration_weeks": 104,
+    "remedied_factor": 0.85
+  }
+}

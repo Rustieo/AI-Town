@@ -17,6 +17,7 @@ def main():
     run.add_argument("--weeks", type=int, default=16)
     run.add_argument("--seed", type=int, default=42)
     run.add_argument("--decision-interval", type=int, default=4)
+    run.add_argument("--rule-pack", help="Obligation pack name, e.g. cross-border-v1")
     run.add_argument("--config", type=Path, help="JSON scenario; overrides scenario CLI flags")
     run.add_argument("--output", type=Path)
     export = commands.add_parser("export")
@@ -38,6 +39,7 @@ def main():
                 weeks=args.weeks,
                 seed=args.seed,
                 decision_interval=args.decision_interval,
+                rule_pack=args.rule_pack,
             )
         )
         run_id = service.create(scenario)["id"]

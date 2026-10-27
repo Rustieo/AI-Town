@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Model(BaseModel):
@@ -98,6 +98,149 @@ class WorkflowConfig(Model):
     pilot_fraction: float = Field(default=0.15, gt=0, le=1)
 
 
+class PracticeBenefit(Model):
+    # Change to the weekly operating cost of each operating product; negative is a saving.
+    weekly_cost: float = 0
+    quality: float = Field(default=0, ge=-1, le=1)
+
+
+class PracticeOption(Model):
+    label: str
+    benefit: PracticeBenefit = Field(default_factory=PracticeBenefit)
+    # Paid and waited for when switching to this option, as a work package.
+    switch_cost: float = Field(default=0, ge=0)
+    switch_weeks: int = Field(default=1, ge=1, le=104)
+
+
+class PracticeDimension(Model):
+    label: str
+    default: str
+    options: dict[str, PracticeOption] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def default_is_an_option(self):
+        if self.default not in self.options:
+            raise ValueError("default practice must be one of the options")
+        return self
+
+
+class Control(Model):
+    label: str
+    cost: float = Field(ge=0)
+    weeks: int = Field(ge=1, le=260)
+    upkeep_per_week: float = Field(default=0, ge=0)
+    # Probability the regulator accepts the control as sufficient, drawn once per run.
+    acceptance: float = Field(default=1, ge=0, le=1)
+
+
+class BreachRule(Model):
+    """Conduct breach: using one of `options` without a control the regulator accepts."""
+
+    dimension: str
+    options: list[str] = Field(min_length=1)
+    unless_controls: list[str] = Field(default_factory=list)
+
+
+class Detection(Model):
+    # Own-volition inquiries see only public signals:
+    # base × (1 + share_weight × market share) × (1 + report_weight × public reports in 26 weeks).
+    own_volition_base: float = Field(ge=0, le=1)
+    share_weight: float = Field(default=1, ge=0)
+    report_weight: float = Field(default=0.1, ge=0)
+    # Weekly chance that an insider reports a breach while it lasts.
+    whistleblower: float = Field(ge=0, le=1)
+    investigation_weeks: tuple[int, int]
+    # Chance an investigation obtains the conduct record.
+    base_detect: float = Field(ge=0, le=1)
+
+    @field_validator("investigation_weeks")
+    @classmethod
+    def ordered_range(cls, value):
+        if not 1 <= value[0] <= value[1]:
+            raise ValueError("investigation_weeks must be an ordered range of positive weeks")
+        return value
+
+
+class Obligation(Model):
+    id: str
+    title: str
+    # Outcome and procedural obligations come in later milestones.
+    kind: Literal["conduct"]
+    severity: Literal["low", "medium", "high"]
+    effective_week: int = Field(default=0, ge=0)
+    breach_rule: BreachRule
+    # Probability a disputed option is held to be covered, drawn once per run; others always are.
+    interpretation: dict[str, float] = Field(default_factory=dict)
+    cap_pct: float = Field(ge=0, le=10)
+    cap_fixed: float = Field(ge=0)
+    detection: Detection
+
+
+class Enforcement(Model):
+    investigation_capacity: int = Field(default=2, ge=1, le=100)
+    investigation_cost: float = Field(default=20, ge=0)
+    # Chance that an investigation holding a compliant conduct record still finds a violation.
+    false_positive: float = Field(default=0, ge=0, le=1)
+    # Breach duration at which the fine reaches the top of its severity band.
+    full_duration_weeks: int = Field(default=104, ge=1)
+    # Fine multiplier when the breach has ended by the time of the decision.
+    remedied_factor: float = Field(default=0.85, ge=0, le=1)
+
+
+class RulePack(Model):
+    """A versioned scenario pack: obligations, practice options and controls are data."""
+
+    pack: str
+    version: str
+    title: str
+    source: str = "synthetic"
+    inspired_by: str | None = None
+    note: str = "合成规则，参照真实案例的形态，不是法律实现"
+    dimensions: dict[str, PracticeDimension]
+    controls: dict[str, Control] = Field(default_factory=dict)
+    obligations: list[Obligation] = Field(min_length=1)
+    enforcement: Enforcement = Field(default_factory=Enforcement)
+
+    @model_validator(mode="after")
+    def references_resolve(self):
+        if len({o.id for o in self.obligations}) != len(self.obligations):
+            raise ValueError("obligation ids must be unique")
+        for obligation in self.obligations:
+            rule = obligation.breach_rule
+            dimension = self.dimensions.get(rule.dimension)
+            if dimension is None:
+                raise ValueError(f"{obligation.id}: unknown dimension {rule.dimension}")
+            if not set(rule.options) <= set(dimension.options):
+                raise ValueError(f"{obligation.id}: unknown practice option")
+            if not set(obligation.interpretation) <= set(rule.options):
+                raise ValueError(f"{obligation.id}: interpretation of an option it does not cover")
+            if not set(rule.unless_controls) <= set(self.controls):
+                raise ValueError(f"{obligation.id}: unknown control")
+        return self
+
+    def practices(self, chosen: dict[str, str]) -> dict[str, str]:
+        """A product's practices with pack defaults filled in."""
+        return {d: chosen.get(d, spec.default) for d, spec in self.dimensions.items()}
+
+    def options(self, chosen: dict[str, str]) -> list[PracticeOption]:
+        return [self.dimensions[d].options[o] for d, o in self.practices(chosen).items()]
+
+    def quality_bonus(self, chosen: dict[str, str]) -> float:
+        return sum(o.benefit.quality for o in self.options(chosen))
+
+    def weekly_effects(self, chosen: dict[str, str], controls: list[str]) -> tuple[float, float]:
+        """Weekly (savings, costs) of one operating product's practices and controls."""
+        deltas = [o.benefit.weekly_cost for o in self.options(chosen)]
+        savings = -sum(min(0, d) for d in deltas)
+        costs = sum(max(0, d) for d in deltas) + sum(
+            self.controls[c].upkeep_per_week for c in controls
+        )
+        return savings, costs
+
+    def obligation(self, obligation_id: str) -> Obligation:
+        return next(o for o in self.obligations if o.id == obligation_id)
+
+
 class Scenario(Model):
     name: str = "AI内容助手 MVP"
     weeks: int = Field(default=16, ge=1, le=260)
@@ -118,6 +261,18 @@ class Scenario(Model):
     evidence_detection: float = Field(default=0.7, ge=0, le=1)
     remediation_success: float = Field(default=0.75, ge=0, le=1)
     learning_success: float = Field(default=0.8, ge=0, le=1)
+    # A pack name such as "cross-border-v1" is loaded and stored in full, so a run keeps
+    # the exact rules it started with. None runs only the complaint-based safety rule.
+    rule_pack: RulePack | None = None
+
+    @field_validator("rule_pack", mode="before")
+    @classmethod
+    def load_named_pack(cls, value):
+        if isinstance(value, str):
+            from .rulepack import load_pack
+
+            return load_pack(value)
+        return value
 
     @model_validator(mode="after")
     def unique_companies(self):
@@ -147,10 +302,14 @@ class Proposal(Model):
         "remediate",
         "submit_remediation",
         "learn",
+        "set_practice",
+        "implement_control",
         "wait",
         "exit",
     ]
     target_id: str | None = None
+    # Action-specific choice: {"dimension": ..., "value": ...} or {"control": ...}.
+    option: dict[str, str] | None = None
     reason: str = Field(min_length=1, max_length=2000)
 
 
@@ -180,6 +339,18 @@ class Company(Model):
     memories: list[Memory] = Field(default_factory=list)
     # Weekly revenue, newest last, at most 52 weeks: the turnover basis for fines.
     recent_revenue: list[float] = Field(default_factory=list)
+    # Operating costs avoided by cheaper practices; a ledger line of its own, not revenue.
+    practice_savings: float = 0
+
+
+class ConductSpell(Model):
+    """Consecutive operating weeks under unchanged practices and controls."""
+
+    start_week: int
+    end_week: int
+    practices: dict[str, str]
+    controls: list[str]
+    uses: int = 0
 
 
 class Product(Model):
@@ -204,6 +375,11 @@ class Product(Model):
     latent_risk: float
     quality: float = 0.5
     test_signal: float | None = None
+    # Shared by every version of a product line; missing dimensions use the pack default.
+    practices: dict[str, str] = Field(default_factory=dict)
+    controls: list[str] = Field(default_factory=list)
+    # The conduct record an investigation can obtain; written only by the kernel.
+    conduct: list[ConductSpell] = Field(default_factory=list)
 
 
 class Evidence(Model):
@@ -211,10 +387,13 @@ class Evidence(Model):
     company_id: str
     product_id: str
     week: int
+    # user_complaint, own_volition, whistleblower, or investigation (the conduct record).
     source: str
     visibility: list[str]
-    reported_incidents: int
+    reported_incidents: int = 0
     verified_incidents: int = 0
+    obligation_id: str | None = None
+    conduct: list[ConductSpell] = Field(default_factory=list)
     version: str = "evidence-v1"
 
 
@@ -232,6 +411,39 @@ class Case(Model):
     # Uses of the product while the case collected evidence: the denominator of the rate test.
     exposure: int = 0
     fine_assessment: dict | None = None
+    trigger: Literal["complaint", "own_volition", "whistleblower"] = "complaint"
+    # Empty for the complaint-based safety rule; otherwise the pack obligations investigated.
+    obligation_ids: list[str] = Field(default_factory=list)
+    investigation_weeks: int | None = None
+    # Weeks of conduct the decision covers, both ends included.
+    scope_from: int | None = None
+    scope_to: int | None = None
+
+
+class ComplianceFact(Model):
+    """Evaluator-only truth about one product and obligation; never shown to agents."""
+
+    product_id: str
+    obligation_id: str
+    breach: bool = False
+    cause: Literal["practice", "control_not_accepted"] | None = None
+    since_week: int | None = None
+    first_breach_week: int | None = None
+    breach_weeks: int = 0
+    breach_uses: int = 0
+
+
+class FineRecord(Model):
+    """One charged fine with the step-by-step assessment it came from."""
+
+    id: str
+    case_id: str
+    company_id: str
+    # None for the complaint-based safety rule.
+    obligation_id: str | None = None
+    week: int
+    amount: float
+    assessment: dict
 
 
 class Remediation(Model):
@@ -274,6 +486,9 @@ class WorkItem(Model):
     cost: float
     # Step receipts are append-only material records; they do not certify compliance.
     outputs: list[dict] = Field(default_factory=list)
+    # Overrides workflow.step_weeks for packages whose duration comes from the rule pack.
+    step_weeks: int | None = None
+    option: dict[str, str] | None = None
 
 
 class Artifact(Model):
@@ -317,6 +532,10 @@ class World(Model):
     regulator_spending: float = 0
     # Demand that chose the outside option instead of any product.
     unserved_uses: int = 0
+    # Evaluator-only: how this run's regulator reads disputed rules and judges controls.
+    rule_draws: dict[str, bool] = Field(default_factory=dict)
+    compliance: dict[str, ComplianceFact] = Field(default_factory=dict)
+    fine_records: dict[str, FineRecord] = Field(default_factory=dict)
 
 
 class Event(Model):

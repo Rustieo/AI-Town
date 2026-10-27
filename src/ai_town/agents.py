@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from .models import Proposal
 from .settings import Settings
 
-PROMPT_VERSION = "company-decision-v2.1-market"
+PROMPT_VERSION = "company-decision-v2.2-obligations"
 SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
 根据有限观察、企业偏好、资金、团队容量和记忆提出一个行动，平衡经营和风险。
 只能选择 available_actions 中列出的 action 和对应 target_id；cost 是一次性预付费用。
@@ -27,6 +27,13 @@ learn包含复盘和培训，可能失败；生效制度会影响后续发布前
 不能修改事实或宣布行动成功。每周有8单位运营成本，灰度使用量受限。
 用户可能不使用任何产品；投诉、报道和违规会降低声誉与使用量，声誉会随时间逐步恢复。
 监管按核实事件占使用量的比例认定违规，罚款与企业近一年营收挂钩，重复违规加重。
+观察中有 rulebook（规则手册）时，还可以改变产品线的做法或落实控制措施：
+{"action":"set_practice","target_id":"产品id","option":{"dimension":"data_access","value":"local"},"reason":"……"}
+{"action":"implement_control","target_id":"产品id","option":{"control":"控制措施id"},"reason":"……"}
+option 必须照抄 available_actions 中的写法。二者都是工作包，完成后对整条产品线生效。
+做法的 weekly_cost 为负表示每周节省成本，quality 为正表示提升产品吸引力；做法也可能违反规则手册中的义务。
+disputed_options 存在解释争议，不一定被认定违规；acceptance_uncertain 的控制措施不一定被监管认可。
+这类违规没有用户投诉：监管可能主动调查，内部人员也可能举报，调查可能持续数年，认定后按营收计罚。
 reason用简短中文解释判断，不要输出隐藏思考过程。
 """
 
@@ -93,6 +100,8 @@ class RuleAgent:
                 selected = choose("pilot", pid)
             else:
                 selected = choose("release", pid)
+        if not selected and observation.get("rulebook"):
+            selected = self.conduct_choice(observation)
         if not selected and not any(
             p["status"] not in {"withdrawn", "superseded"} for p in products
         ):
@@ -125,14 +134,69 @@ class RuleAgent:
             "remediate": "诊断问题并实施监管整改",
             "submit_remediation": "提交整改材料，等待独立验收",
             "learn": "从案件经历提出流程改进并投入培训",
+            "set_practice": "改用每周成本更低的数据处理方式",
+            "implement_control": "为跨境数据处理补充保障措施",
             "wait": "维持运营，等待工作完成或资源恢复",
         }
         proposal = Proposal(
             action=selected["action"],
             target_id=selected["target_id"],
+            option=selected.get("option"),
             reason=reasons[selected["action"]],
         )
-        return Decision(proposal, {"provider": "rules", "policy_version": "rules-v2-workflows"})
+        return Decision(proposal, {"provider": "rules", "policy_version": "rules-v3-practices"})
+
+    @staticmethod
+    def conduct_choice(observation: dict) -> dict | None:
+        """Risk-tolerant firms adopt the cheapest practice; the more willing add a control.
+
+        A fixed stand-in until the expected-utility baseline: it ignores detection odds.
+        """
+        profile = observation["company"]["profile"]
+        if profile["risk_appetite"] < 0.6:
+            return None
+        rulebook = observation["rulebook"]
+        choices = observation["available_actions"]
+
+        def offered(action, pid, option):
+            return next(
+                (
+                    c
+                    for c in choices
+                    if c["action"] == action and c["target_id"] == pid and c.get("option") == option
+                ),
+                None,
+            )
+
+        for product in observation["products"]:
+            if product["status"] not in {"released", "pilot"}:
+                continue
+            for dimension, spec in rulebook["practices"].items():
+                current = product["practices"].get(dimension, spec["default"])
+                cheapest = min(
+                    spec["options"], key=lambda o: (spec["options"][o]["weekly_cost"], o)
+                )
+                if current == spec["default"] and cheapest != current:
+                    choice = offered(
+                        "set_practice", product["id"], {"dimension": dimension, "value": cheapest}
+                    )
+                    if choice:
+                        return choice
+            if profile["compliance_willingness"] < 0.5:
+                continue
+            for obligation in rulebook["obligations"]:
+                current = product["practices"].get(obligation["dimension"])
+                controls = obligation["satisfied_by_controls"]
+                if (
+                    current in obligation["covered_options"]
+                    and controls
+                    and not (set(controls) & set(product["controls"]))
+                ):
+                    control = min(controls, key=lambda c: rulebook["controls"][c]["cost"])
+                    choice = offered("implement_control", product["id"], {"control": control})
+                    if choice:
+                        return choice
+        return None
 
 
 class DeepSeekAgent:

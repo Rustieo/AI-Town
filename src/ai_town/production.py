@@ -2,11 +2,11 @@
 
 from .memory import record
 from .models import Artifact, Product, ScheduledEvent, WorkItem
-from .workflows import PACKAGES, PHASE_TRANSITIONS, product_line
+from .workflows import CONDUCT_ACTIONS, PACKAGES, PHASE_TRANSITIONS, product_line
 
 
 class ProductionOperations:
-    def start_work(self, cid, action, target, cost):
+    def start_work(self, cid, action, target, cost, weeks=None, option=None):
         steps = PACKAGES[action]
         wid = self.identifier("work")
         work = WorkItem(
@@ -17,11 +17,13 @@ class ProductionOperations:
             steps=[s for s, _ in steps],
             owners=[o for _, o in steps],
             started_week=self.world.week,
-            due_week=self.world.week + self.scenario.workflow.step_weeks,
+            due_week=self.world.week + (weeks or self.scenario.workflow.step_weeks),
             cost=cost,
+            step_weeks=weeks,
+            option=option,
         )
         self.world.work_items[wid] = work
-        self.schedule("work_step", wid, self.scenario.workflow.step_weeks)
+        self.schedule("work_step", wid, weeks or self.scenario.workflow.step_weeks)
         self.emit(
             "work_started",
             cid,
@@ -53,8 +55,9 @@ class ProductionOperations:
         )
         work.step_index += 1
         if work.step_index < len(work.steps):
-            work.due_week = self.world.week + self.scenario.workflow.step_weeks
-            self.schedule("work_step", work.id, self.scenario.workflow.step_weeks)
+            weeks = work.step_weeks or self.scenario.workflow.step_weeks
+            work.due_week = self.world.week + weeks
+            self.schedule("work_step", work.id, weeks)
             return
         work.finished_week = self.world.week
         work.status = "completed"
@@ -117,10 +120,13 @@ class ProductionOperations:
                     "binding": False,
                 }
             elif work.action == "monitor":
+                # Regulator-only leads, such as whistleblower tips, stay out of company files.
                 feedback = [
                     e
                     for e in self.world.evidence.values()
-                    if e.product_id == product.id and e.id not in product.feedback_ids
+                    if e.product_id == product.id
+                    and work.company_id in e.visibility
+                    and e.id not in product.feedback_ids
                 ]
                 product.feedback_ids.extend(e.id for e in feedback)
                 product.monitoring_week = self.world.week
@@ -129,6 +135,9 @@ class ProductionOperations:
                     "reported_incidents": sum(e.reported_incidents for e in feedback),
                     "recommendation": "调查并考虑修复或暂停" if feedback else "持续观察",
                 }
+            elif work.action in CONDUCT_ACTIONS:
+                self.apply_conduct_change(product, work)
+                findings = dict(work.option)
             aid = self.identifier("artifact")
             self.world.artifacts[aid] = Artifact(
                 id=aid,
@@ -149,6 +158,27 @@ class ProductionOperations:
             target_id=work.target_id,
             action=work.action,
             success=success,
+        )
+
+    def apply_conduct_change(self, product, work):
+        # Data handling belongs to the line: every version, including a pending candidate.
+        changed = []
+        for member in self.world.products.values():
+            if product_line(member) != product_line(product):
+                continue
+            if work.action == "set_practice":
+                member.practices[work.option["dimension"]] = work.option["value"]
+            elif work.option["control"] not in member.controls:
+                member.controls.append(work.option["control"])
+            changed.append(member.id)
+        self.emit(
+            "practice_changed" if work.action == "set_practice" else "control_implemented",
+            work.company_id,
+            product_id=product.id,
+            line_id=product_line(product),
+            product_ids=changed,
+            work_id=work.id,
+            **work.option,
         )
 
     def invalidate_materials(self, product):
@@ -178,6 +208,7 @@ class ProductionOperations:
             risk = min(
                 0.95, max(0.05, parent.latent_risk + self.rng("upgrade", pid).uniform(-0.05, 0.1))
             )
+        pack = self.scenario.rule_pack
         self.world.products[pid] = Product(
             id=pid,
             company_id=cid,
@@ -188,6 +219,9 @@ class ProductionOperations:
             created_week=self.world.week,
             latent_risk=risk,
             quality=parent.quality if parent else 0.5,
+            # A new version keeps its line's data handling.
+            practices=dict(parent.practices) if parent else pack.practices({}) if pack else {},
+            controls=list(parent.controls) if parent else [],
         )
         self.emit("product_created", cid, product_id=pid, line_id=line, parent_id=parent_id)
         return pid

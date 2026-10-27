@@ -1,8 +1,12 @@
-import { TownMap } from "./map.js?v=forest-1";
+import { TownMap } from "./map.js?v=obligations-1";
 import {
   ACTIONS,
   KINDS,
+  OUTCOMES,
   STATUS,
+  TRIGGERS,
+  controlLabel,
+  practiceLabel,
   escapeHTML as esc,
   number,
   percent,
@@ -10,7 +14,7 @@ import {
   latestDecision,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=forest-1";
+} from "./model.mjs?v=obligations-1";
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -480,14 +484,30 @@ function renderInspector() {
     ),
     tasks = Object.values(w.remediations).filter(
       (t) => t.company_id === state.selected,
-    );
+    ),
+    pack = state.run.config.rule_pack;
+  // Practices are line-wide and only exist in runs with a rule pack.
+  const conduct = (p) =>
+    pack
+      ? ` · ${Object.keys(pack.dimensions)
+          .map((d) =>
+            esc(
+              practiceLabel(
+                pack,
+                d,
+                p.practices?.[d] ?? pack.dimensions[d].default,
+              ),
+            ),
+          )
+          .join(" / ")}${(p.controls ?? []).map((c) => ` · ${esc(controlLabel(pack, c))}`).join("")}`
+      : "";
   let records = "";
   if (state.tab === "products")
     records =
       products
         .map(
           (p) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div><small>v${p.version} / r${p.revision ?? 1} · ${esc(p.line_id || p.id)} · ${p.status === "development" ? esc({ concept: "待需求设计", designed: "待数据准备", data_ready: "待训练集成", ready: "技术就绪" }[p.phase] || "技术就绪") : ""} · 质量 ${percent(p.quality)} · 测试信号 ${p.test_signal === null ? "未测试" : percent(p.test_signal)}</small></div>`,
+            `<div class="detail-record"><div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div><small>v${p.version} / r${p.revision ?? 1} · ${esc(p.line_id || p.id)} · ${p.status === "development" ? esc({ concept: "待需求设计", designed: "待数据准备", data_ready: "待训练集成", ready: "技术就绪" }[p.phase] || "技术就绪") : ""} · 质量 ${percent(p.quality)} · 测试信号 ${p.test_signal === null ? "未测试" : percent(p.test_signal)}${conduct(p)}</small></div>`,
         )
         .join("") || '<p class="quiet">第一款产品还在酝酿中。</p>';
   if (state.tab === "products") {
@@ -515,7 +535,7 @@ function renderInspector() {
       .reverse()
       .map(
         (item) =>
-          `<div class="detail-record">${esc(ACTIONS[item.kind])} · ${esc(item.product_id)} / r${item.revision}<small>W${item.week} · ${esc(item.findings.recommendation ?? (item.findings.signal != null ? `测试信号 ${percent(item.findings.signal)}` : item.findings.success ? "材料已归档" : "工作未成功"))}${item.findings.reported_incidents != null ? ` · 分析 ${number(item.findings.reported_incidents)} 起投诉` : ""}</small></div>`,
+          `<div class="detail-record">${esc(ACTIONS[item.kind])} · ${esc(item.product_id)} / r${item.revision}<small>W${item.week} · ${esc(item.findings.recommendation ?? (item.findings.signal != null ? `测试信号 ${percent(item.findings.signal)}` : item.findings.value ? practiceLabel(pack, item.findings.dimension, item.findings.value) : item.findings.control ? controlLabel(pack, item.findings.control) : item.findings.success ? "材料已归档" : "工作未成功"))}${item.findings.reported_incidents != null ? ` · 分析 ${number(item.findings.reported_incidents)} 起投诉` : ""}</small></div>`,
       )
       .join("");
   }
@@ -536,7 +556,7 @@ function renderInspector() {
         .reverse()
         .map(
           (item) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(item.id)}</strong><span>${STATUS[item.status]}</span></div><small>${item.outcome === "violation" ? "确认违规" : item.outcome === "insufficient_evidence" ? "未达认定标准" : "尚无决定"}${item.fine_assessment ? ` · 罚款 ${number(item.fine_assessment.amount)}` : ""} · W${item.opened_week} 立案</small>${tasks
+            `<div class="detail-record"><div class="record-head"><strong>${esc(item.id)}</strong><span>${STATUS[item.status]}</span></div><small>${item.obligation_ids?.length ? `${esc(item.obligation_ids.join("、"))} · ` : ""}${OUTCOMES[item.outcome] ?? "尚无决定"}${item.fine_assessment ? ` · 罚款 ${number(item.fine_assessment.amount)}` : ""} · W${item.opened_week} 立案</small>${tasks
               .filter((t) => t.case_id === item.id)
               .map(
                 (t) =>
@@ -546,7 +566,7 @@ function renderInspector() {
         )
         .join("") || '<p class="quiet">目前没有监管案件。</p>';
   $("inspector-content").innerHTML =
-    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${decision ? `${esc(ACTIONS[decision.data.proposal.action])} · ${esc(decision.data.proposal.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : state.run.config.strategy === "deepseek" ? "由 DeepSeek 生成决策" : "由规则策略生成决策"}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div></div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button></div><div role="tabpanel">${records}</div>`;
+    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${decision ? `${esc(ACTIONS[decision.data.proposal.action])} · ${esc(decision.data.proposal.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : state.run.config.strategy === "deepseek" ? "由 DeepSeek 生成决策" : "由规则策略生成决策"}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button></div><div role="tabpanel">${records}</div>`;
 }
 function renderInstitution() {
   const w = state.world,
@@ -563,15 +583,16 @@ function renderInstitution() {
   const institution = institutions[kind];
   if (!institution) return;
   let content = "";
+  const pack = state.run.config.rule_pack;
   if (kind === "regulator")
     content =
-      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规：核实事件占使用量的比例达到标准才认定违规，罚款与企业近一年营收挂钩。</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
+      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规：核实事件占使用量的比例达到标准才认定违规，罚款与企业近一年营收挂钩。${pack ? `<small>${esc(pack.title)}：没有投诉也会主动调查或接到内部举报；调查调取做法记录，可能持续数年。</small>` : ""}</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
       Object.values(w.cases)
         .slice()
         .reverse()
         .map(
           (c) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.outcome === "violation" ? "确认违规" : c.outcome === "insufficient_evidence" ? "未达认定标准" : "等待调查结果"}${c.fine_assessment ? ` · 罚款 ${number(c.fine_assessment.amount)}` : ""}</small></div>`,
+            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.obligation_ids?.length ? `${esc(c.obligation_ids.join("、"))} · ${TRIGGERS[c.trigger]} · ` : ""}${OUTCOMES[c.outcome] ?? "等待调查结果"}${c.fine_assessment ? ` · 罚款 ${number(c.fine_assessment.amount)}` : ""}</small></div>`,
         )
         .join("");
   if (kind === "market")
@@ -603,6 +624,7 @@ function renderEvents() {
     state.events,
     state.world,
     $("event-filter").value,
+    state.run.config.rule_pack,
   );
   $("event-count").textContent = events.length;
   $("event-week").textContent = `第 ${state.world.week} 周`;
@@ -677,6 +699,7 @@ $("new-form").onsubmit = async (e) => {
       decision_interval: Number(form.get("decision_interval")),
       strategy: form.get("strategy"),
       learning_enabled: form.has("learning_enabled"),
+      rule_pack: form.get("rule_pack") || null,
       governance: "off",
     });
     await loadRun(run.id);

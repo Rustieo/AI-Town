@@ -8,11 +8,12 @@ from .agents import PROMPT_VERSION, DeepSeekAgent, RuleAgent
 from .evaluation import metrics
 from .kernel import Kernel
 from .models import Scenario
+from .rulepack import digest
 from .settings import Settings
 from .storage import ConflictError, Store
 
 # Bump whenever saved runs could not continue faithfully under the current mechanics.
-SCHEMA_VERSION = "mvp-v2-market"
+SCHEMA_VERSION = "obligations-v1"
 
 
 class TownService:
@@ -51,6 +52,16 @@ class TownService:
             "governance_effective_mode": "off",
             "scheduling": "common_snapshot",
             "random_streams": "sha256(seed,week,mechanism,entity)",
+            # The full pack is stored in the run config; name, version and hash identify it.
+            "rule_pack": (
+                {
+                    "name": scenario.rule_pack.pack,
+                    "version": scenario.rule_pack.version,
+                    "sha256": digest(scenario.rule_pack),
+                }
+                if scenario.rule_pack
+                else None
+            ),
         }
         self.store.create(run_id, scenario, metadata, Kernel(scenario).world)
         return self.store.get(run_id)
