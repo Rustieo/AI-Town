@@ -2,6 +2,7 @@
 
 import hashlib
 import random
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from .agents import Agent
 from .conduct import OUTCOME_LABELS, ConductOperations
@@ -110,7 +111,45 @@ class Kernel(
         for event in due:
             self.complete(event)
         self.deliver_messages()
-        proposals = []
+        # A concurrent agent (a model) is asked for every company at once; observations,
+        # events and the order of execution stay those of the companies.
+        pool = (
+            ThreadPoolExecutor(max_workers=len(self.world.companies))
+            if getattr(agent, "concurrent", False)
+            else None
+        )
+        try:
+            proposals = self.collect_proposals(agent, pool)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+        # Proposals computed before any action is applied: no first-mover observation advantage.
+        for cid, proposal, actor in proposals:
+            self.execute(cid, proposal, actor)
+        shares = self.settle_market()
+        self.settle_conduct(shares)
+        self.generate_leads(shares)
+        self.discover_statements()
+        self.start_investigations()
+        self.start_conduct_investigations()
+        self.check_deadlines()
+        for cid, company in self.world.companies.items():
+            if company.active:
+                self.charge(cid, 8)
+                if company.cash <= 0:
+                    self.exit_company(cid, "insolvent")
+        if self.scenario.governance != "off":
+            self.emit(
+                "governance_check", **self.governance.check("continuous", self.scenario.governance)
+            )
+        self.assert_invariants()
+        self.emit("week_completed", week_completed=self.world.week)
+        return self.events
+
+    def collect_proposals(self, agent: Agent, pool: ThreadPoolExecutor | None) -> list[tuple]:
+        """(company, proposal, actor) for every company that acts this week."""
+        # A decision still being requested is held as (company, observation, future).
+        proposals: list[tuple] = []
         for cid, company in sorted(self.world.companies.items()):
             if not company.active:
                 continue
@@ -149,37 +188,28 @@ class Kernel(
                 self.scenario.utility.horizon_weeks,
             )
             observation["learning_enabled"] = self.scenario.learning_enabled
-            decision = agent.decide(observation)
-            self.emit(
-                "decision",
-                cid,
-                observation=observation,
-                proposal=decision.proposal.model_dump(),
-                audit=decision.audit,
-            )
-            proposals.append((cid, decision.proposal, None))
-        # Proposals computed before any action is applied: no first-mover observation advantage.
-        for cid, proposal, actor in proposals:
-            self.execute(cid, proposal, actor)
-        shares = self.settle_market()
-        self.settle_conduct(shares)
-        self.generate_leads(shares)
-        self.discover_statements()
-        self.start_investigations()
-        self.start_conduct_investigations()
-        self.check_deadlines()
-        for cid, company in self.world.companies.items():
-            if company.active:
-                self.charge(cid, 8)
-                if company.cash <= 0:
-                    self.exit_company(cid, "insolvent")
-        if self.scenario.governance != "off":
-            self.emit(
-                "governance_check", **self.governance.check("continuous", self.scenario.governance)
-            )
-        self.assert_invariants()
-        self.emit("week_completed", week_completed=self.world.week)
-        return self.events
+            if pool is not None:
+                proposals.append((cid, observation, pool.submit(agent.decide, observation)))
+            else:
+                proposals.append(
+                    (cid, self.log_decision(cid, observation, agent.decide(observation)), None)
+                )
+        return [
+            (cid, self.log_decision(cid, item, pending.result()), None)
+            if isinstance(pending, Future)
+            else (cid, item, pending)
+            for cid, item, pending in proposals
+        ]
+
+    def log_decision(self, cid: str, observation: dict, decision) -> Proposal:
+        self.emit(
+            "decision",
+            cid,
+            observation=observation,
+            proposal=decision.proposal.model_dump(),
+            audit=decision.audit,
+        )
+        return decision.proposal
 
     def charge(self, cid: str, amount: float, fine: bool = False) -> None:
         company = self.world.companies[cid]

@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from ai_town.agents import DeepSeekAgent
-from ai_town.llm import REQUEST_VERSION, BudgetExceeded, Tally, complete
+from ai_town.llm import REQUEST_VERSION, BudgetExceeded, Tally, complete, request_settings
 from ai_town.models import Proposal, RoleBudget, Scenario
 from ai_town.replay import replay
 from ai_town.service import TownService
@@ -217,6 +217,136 @@ def test_replay_scores_saved_observations_without_touching_the_run(tmp_path):
         repeats=2,
         limit=4,
         max_calls=3,
+        workers=1,
         transport=httpx.MockTransport(first_offered),
     )["summary"]
     assert stopped["decisions"] == 1 and "budget" in stopped["stopped"]
+
+
+# Encoding, situational thinking and concurrency ------------------------------------
+
+
+def opening_observation():
+    from ai_town.kernel import Kernel
+    from ai_town.observations import company_observation
+
+    k = Kernel(Scenario(strategy="rules", weeks=10, rule_pack="cross-border-v1"))
+    k.world.week = 2
+    return company_observation(k.world, "A", pack=k.scenario.rule_pack, limit=16000)
+
+
+def test_model_text_puts_what_changes_least_first_and_drops_bookkeeping():
+    from ai_town.encoding import encode
+
+    observation = opening_observation()
+    observation["feedback"] = [
+        {"id": "e1", "company_id": "A", "visibility": ["A"], "version": "v1", "statement_id": None}
+    ]
+    text = encode(observation)
+    sent = json.loads(text)
+    keys = list(sent)
+    assert keys[0] == "rulebook" and keys[1] == "company"
+    assert keys[-2:] == ["available_actions", "week"]
+    assert list(sent["company"])[:3] == ["id", "profile", "objectives"]
+    assert "observation_meta" not in sent and ", " not in text[:200]
+    assert sent["feedback"] == [{"id": "e1"}]
+    assert all("steps" not in a for a in sent["available_actions"])
+    # The kernel's observation itself is untouched.
+    assert "observation_meta" in observation and "visibility" in observation["feedback"][0]
+
+
+def test_thinking_follows_the_situation():
+    from ai_town.thinking import THINKING_POLICY, thinking_for, triggers
+
+    quiet = opening_observation()
+    assert triggers(quiet) == []
+    review = {**quiet, "week": 13}
+    assert triggers(review) == ["strategy_review"]
+    inquiry = {
+        **quiet,
+        "cases": [
+            {"opened_week": 1, "obligation_ids": ["R-46"], "inquiry": {"status": "open"}},
+            {"opened_week": 2, "obligation_ids": ["safety"]},
+        ],
+        "orders": [{"status": "open"}],
+    }
+    assert triggers(inquiry) == ["open_inquiry", "order_in_force", "new_case"]
+    sanction = {
+        **quiet,
+        "enforcement_record": {
+            "recent_decisions": [{"week": 1, "obligation_id": "R-46", "outcome": "violation"}]
+        },
+    }
+    assert triggers(sanction) == ["recent_sanction"]
+    assert triggers({"week": 3}, "draft") == ["protocol:draft"]
+    assert triggers({"week": 13, "rulebook": {}}, "speech") == []
+    situational = settings(thinking="situational")
+    assert thinking_for(situational, []) == "disabled"
+    assert thinking_for(situational, ["open_inquiry"]) == "enabled"
+    assert thinking_for(settings(), ["open_inquiry"]) is None
+    assert request_settings(situational)["model_thinking"] == THINKING_POLICY
+
+    transport, sent = sequence(answer(), answer())
+    agent = DeepSeekAgent(situational, transport)
+    assert agent.decide(quiet).audit["thinking"] == "disabled"
+    audit = agent.decide(review).audit
+    assert audit["thinking"] == "enabled" and audit["thinking_triggers"] == ["strategy_review"]
+    assert [b["thinking"] for b in sent] == [{"type": "disabled"}, {"type": "enabled"}]
+
+
+def test_companies_are_asked_at_once_with_the_same_outcome():
+    import threading
+    import time
+
+    from ai_town.kernel import Kernel
+
+    lock = threading.Lock()
+    active = peak = 0
+
+    def handle(request):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        observation = json.loads(json.loads(request.content)["messages"][1]["content"])
+        first = observation["available_actions"][0]
+        return answer({"action": first["action"], "target_id": first["target_id"], "reason": "x"})
+
+    def run(concurrent):
+        agent = DeepSeekAgent(settings(), httpx.MockTransport(handle))
+        agent.concurrent = concurrent
+        k = Kernel(Scenario(strategy="deepseek", weeks=6, decision_interval=1, seed=3))
+        events = [e for _ in range(6) for e in k.tick(agent)]
+        return k.world.model_dump(), [(e.kind, e.actor) for e in events]
+
+    sequential = run(False)
+    assert peak == 1
+    assert run(True) == sequential
+    assert peak == 3
+
+
+def test_replay_reports_progress_and_thinking():
+    from ai_town.agents import RuleAgent
+    from ai_town.kernel import Kernel
+
+    k = Kernel(
+        Scenario(strategy="rules", weeks=4, decision_interval=1, rule_pack="cross-border-v1")
+    )
+    events = [e.model_dump() for _ in range(4) for e in k.tick(RuleAgent())]
+    seen = []
+    report = replay(
+        {"events": events},
+        settings(thinking="situational"),
+        limit=3,
+        transport=httpx.MockTransport(lambda request: answer()),
+        on_progress=lambda r: seen.append(r["summary"]["decisions"]),
+    )
+    assert sorted(seen) == [1, 2, 3]
+    summary = report["summary"]
+    # Week 1 is a strategy review for every company; the rest are quiet.
+    assert summary["thinking_triggers"] == {"strategy_review": 3}
+    assert summary["thinking_rate"] == 1.0
+    assert summary["first_call_cache_hit_rate"] == 0.8

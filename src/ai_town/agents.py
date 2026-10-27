@@ -1,12 +1,13 @@
-import json
 from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
 
+from .encoding import encode
 from .llm import REQUEST_VERSION, Guard, complete
 from .models import Proposal
 from .settings import Settings
+from .thinking import thinking_for, triggers
 
 PROMPT_VERSION = "company-decision-v3"
 SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
@@ -298,7 +299,10 @@ class RuleAgent:
 
 class DeepSeekAgent:
     """The company decision from a chat model. A guard (the kernel) counts every request
-    against the run's model budget."""
+    against the run's model budget. Decisions of different companies in one week share no
+    state, so the kernel may request them at the same time."""
+
+    concurrent = True
 
     def __init__(
         self,
@@ -313,7 +317,9 @@ class DeepSeekAgent:
     def decide(self, observation: dict) -> Decision:
         if not self.settings.api_key:
             raise ValueError("DEEPSEEK_API_KEY is required for deepseek strategy")
-        content = json.dumps(observation, ensure_ascii=False)
+        content = encode(observation)
+        found = triggers(observation)
+        thinking = thinking_for(self.settings, found)
         proposal, attempts = complete(
             self.settings,
             self.settings.model,
@@ -322,32 +328,25 @@ class DeepSeekAgent:
             Proposal,
             self.guard,
             self.transport,
+            thinking,
         )
-        # Each failure is explicit. Fallback is safe inactivity, never a hidden rule decision.
-        if proposal is None:
-            return Decision(
-                Proposal(action="wait", reason="模型调用失败，本轮技术性跳过"),
-                self._audit(attempts, True, content),
-            )
-        return Decision(
-            proposal,
-            {
-                **self._audit(attempts, False, content),
-                "cited_obligations": cited(proposal.reason, observation),
-            },
-        )
-
-    def _audit(self, attempts: list, failed: bool, content: str) -> dict:
-        return {
+        audit = {
             "provider": "deepseek",
             "model": self.settings.model,
             "model_request": REQUEST_VERSION,
-            "thinking": self.settings.thinking or "provider_default",
+            "thinking": thinking or "provider_default",
+            "thinking_triggers": found,
             "prompt_version": PROMPT_VERSION,
             "observation_chars": len(content),
             "attempts": attempts,
-            "technical_failure": failed,
+            "technical_failure": proposal is None,
         }
+        # Each failure is explicit. Fallback is safe inactivity, never a hidden rule decision.
+        if proposal is None:
+            return Decision(Proposal(action="wait", reason="模型调用失败，本轮技术性跳过"), audit)
+        return Decision(
+            proposal, {**audit, "cited_obligations": cited(proposal.reason, observation)}
+        )
 
 
 def cited(reason: str, observation: dict) -> list[str]:

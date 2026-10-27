@@ -59,10 +59,13 @@ uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --
 uv run ai-town run --strategy deepseek --weeks 8 --decision-interval 2 --output data/mvp-deepseek.json
 ```
 
-默认模型为 `deepseek-chat`，可在 `.env` 配置 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT`（默认 300 秒）、`DEEPSEEK_MAX_TOKENS`、`DEEPSEEK_THINKING`、`DEEPSEEK_RETRIES`、`DEEPSEEK_BACKOFF`。接入使用官方 [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [JSON Output](https://api-docs.deepseek.com/guides/json_mode/)，模型输出再经 Pydantic 校验。单一 Agent 和模型角色共用 `llm.py` 中的同一个请求客户端：
+默认模型为 `deepseek-flash`（`deepseek-chat` 目前是它的别名），可在 `.env` 配置 `DEEPSEEK_MODEL`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_TIMEOUT`（默认 300 秒）、`DEEPSEEK_MAX_TOKENS`、`DEEPSEEK_THINKING`、`DEEPSEEK_RETRIES`、`DEEPSEEK_BACKOFF`。接入使用官方 [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [JSON Output](https://api-docs.deepseek.com/guides/json_mode/)，模型输出再经 Pydantic 校验。单一 Agent 和模型角色共用 `llm.py` 中的同一个请求客户端：
 
 - **采样用服务商默认值**：请求不发送 temperature 或思考程度；`max_tokens` 只在配置了 `DEEPSEEK_MAX_TOKENS` 时发送（思考 token 计入其中，设得太小会截断）。思考模式默认由服务商决定，`DEEPSEEK_THINKING=disabled` 或 `enabled` 时发送 `thinking` 开关。运行元数据记录 `model_request`、`model_thinking` 和 `model_max_tokens`；任一项与当前设置不同的运行只能回放，不能续跑。
 - **两类失败分开处理**：超时、连接错误、429、5xx 和服务商资源不足属于传输失败，按 `DEEPSEEK_BACKOFF` 起步、逐次翻倍（遵守 `Retry-After`，单次最多 60 秒）重试至多 `DEEPSEEK_RETRIES` 次；被截断（`finish_reason=length`）、内容为空或不符合格式属于输出失败，再试一次。鉴权、余额、请求错误等不可恢复的 HTTP 错误不重试。仍然失败时保存审计记录，并作为“技术性跳过”执行 `wait`，不会悄悄换成规则决策。CLI 检测到模型失败会在保存结果后以非零状态退出。
+- **按情境思考**（`DEEPSEEK_THINKING=situational`，策略 `situational-v1`，见 `thinking.py`）：只在决策者所处的情境需要时开启思考——有未答复的信息要求、处于申诉期、有命令在执行、近 4 周因场景包义务被立案、近 4 周有企业因场景包义务被处罚，以及每 12 周一次的战略复盘（有规则手册时）；角色的起草答复、签发、主持会议和推翻否决总是思考。触发只看观察中可见的信息，不看模型的初步答案。每次调用的审计记录实际开关（`thinking`）和触发原因（`thinking_triggers`）。104 周 utility 运行的观察中约 14% 会触发。
+- **送给模型的文本**（`encoding.py`）：内核的观察不变（规则替身、期望效用基线、审计和匿名化检查照旧读完整观察），只改写发给模型的文本：不变的内容在前（规则手册、企业画像与目标、执法记录和各类汇总），每周变化的在后（记忆、案件、产品、工作、反馈、可选动作、周数），以便命中服务商的前缀缓存；去掉本企业编号、可见范围、记录格式版本、内部事件编号和动作子步骤，并输出紧凑 JSON。104 周 utility 运行的观察平均从 12,700 字符减到 9,900 字符。
+- **并发**：同一周内各家单一 Agent 企业的模型调用同时发出；观察、事件和执行顺序仍按企业排序，结果与逐个调用相同。多角色组织内部的协议仍按顺序进行。
 - **计量与预算**：每次请求的审计记录 HTTP 状态、耗时、`finish_reason`、输入/输出/缓存命中/思考 token、服务商实际返回的模型名和 `system_fingerprint`。单一 Agent 与模型角色一起计入 `role_budget`（CLI `--max-calls`、`--max-model-tokens`），超支即停止并标记为无效；指标中的 `model_usage` 汇总 token、缓存命中率和实际服务的模型。
 
 正式实验前可以先做两步检查：
@@ -72,8 +75,10 @@ uv run ai-town run --strategy deepseek --weeks 8 --decision-interval 2 --output 
 AI_TOWN_LIVE=1 uv run pytest -m live -s
 # L1：把一次运行保存的观察重新交给模型决策，不推进世界；输出合法率、与原决策一致率、重复稳定性和成本
 uv run ai-town run --strategy utility --weeks 104 --decision-interval 1 --rule-pack cross-border-v1 --output data/utility.json
-uv run ai-town replay data/utility.json --conduct-only --limit 30 --repeats 3 --max-calls 120 --output data/replay.json
+uv run ai-town replay data/utility.json --conduct-only --limit 30 --repeats 3 --max-calls 120 --workers 4 --output data/replay.json
 ```
+
+回放同时请求 `--workers` 个决策（同一决策的重复依次进行），每完成一个决策就写一次输出文件，中途中断不会丢失已完成的结果。摘要中的 `first_call_cache_hit_rate` 只统计每个决策的第一次请求，更接近正式运行；`cache_hit_rate` 包含重复请求，会偏高。
 
 默认每 4 周做常规决策；等待下一阶段的研发/灰度产品，以及待实施或待提交验收的整改触发额外决策。工作包子步骤、市场和监管每周推进。正常生产需要多个仿真周，观察完整闭环建议至少运行 32 周。`--weeks 260` 可以运行五年窗口，规则策略适合先检查长期状态与参数。
 

@@ -55,6 +55,7 @@ def main():
     )
     replay.add_argument("--limit", type=int, help="At most this many decisions")
     replay.add_argument("--max-calls", type=int, help="Stop after this many model requests")
+    replay.add_argument("--workers", type=int, default=4, help="Decisions requested at once")
     replay.add_argument("--output", type=Path)
     export = commands.add_parser("export")
     export.add_argument("run_id")
@@ -71,6 +72,14 @@ def main():
         settings = Settings.from_env()
         if not settings.api_key:
             raise SystemExit("Set DEEPSEEK_API_KEY in .env to replay decisions")
+
+        def save(report):
+            if args.output:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+
         report = replay_decisions(
             json.loads(args.export_file.read_text(encoding="utf-8")),
             settings,
@@ -78,13 +87,11 @@ def main():
             args.conduct_only,
             args.limit,
             args.max_calls,
+            workers=args.workers,
+            on_progress=save,
         )
+        save(report)
         print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
-        if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(
-                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
         return
     service = TownService(Settings.from_env())
     if args.command == "validity":

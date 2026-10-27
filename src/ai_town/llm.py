@@ -3,8 +3,9 @@ company agent and model-driven roles.
 
 Sampling is the provider's default: the request sends no temperature and no reasoning
 effort, and `max_tokens` only when configured. Thinking stays the provider's default unless
-`DEEPSEEK_THINKING` turns it on or off. The run metadata records all of this
-(`request_settings`), and a run continues only under the same settings.
+`DEEPSEEK_THINKING` turns it on, off, or by situation (thinking.py); the caller passes the
+switch for each call. The text of the request comes from encoding.py. The run metadata
+records all of this (`request_settings`), and a run continues only under the same settings.
 
 Two kinds of failure are kept apart. Transport failures (timeouts, connection errors, 429,
 5xx, a provider that ran out of capacity) say nothing about the model and are retried with
@@ -12,6 +13,7 @@ backoff. Output failures (truncated, empty, or not matching the schema) are the 
 and get one more attempt. Unrecoverable HTTP errors (auth, balance, bad request) stop at once.
 """
 
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -20,8 +22,10 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from .settings import Settings
+from .thinking import THINKING_POLICY
 
-REQUEST_VERSION = "deepseek-request-v2-provider-default"
+# v3: views are encoded for prefix caching (encoding.py); thinking can follow the situation.
+REQUEST_VERSION = "deepseek-request-v3"
 OUTPUT_ATTEMPTS = 2
 FATAL_STATUS = {400, 401, 402, 403, 404, 413, 422}
 # DeepSeek ends a completion this way when it ran out of capacity mid-generation.
@@ -50,16 +54,20 @@ class Tally:
     max_calls: int | None = None
     calls: int = 0
     usage: dict = field(default_factory=dict)
+    # Replays call the model from several threads.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def before_model_call(self) -> None:
-        if self.max_calls is not None and self.calls >= self.max_calls:
-            raise BudgetExceeded(f"model budget exhausted after {self.calls} calls")
-        self.calls += 1
+        with self.lock:
+            if self.max_calls is not None and self.calls >= self.max_calls:
+                raise BudgetExceeded(f"model budget exhausted after {self.calls} calls")
+            self.calls += 1
 
     def after_model_call(self, usage: dict) -> None:
-        for key, value in usage.items():
-            if isinstance(value, int):
-                self.usage[key] = self.usage.get(key, 0) + value
+        with self.lock:
+            for key, value in usage.items():
+                if isinstance(value, int):
+                    self.usage[key] = self.usage.get(key, 0) + value
 
 
 def usage_of(payload: dict) -> dict:
@@ -95,8 +103,10 @@ def complete(
     schema: type[BaseModel],
     guard: Guard | None = None,
     transport: httpx.BaseTransport | None = None,
+    thinking: str | None = None,
 ) -> tuple[BaseModel | None, list[dict]]:
-    """The validated output, or None after the attempts recorded in the returned list."""
+    """The validated output, or None after the attempts recorded in the returned list.
+    `thinking` is "enabled", "disabled", or None for the provider's default."""
     body = {
         "model": model,
         "response_format": {"type": "json_object"},
@@ -107,8 +117,8 @@ def complete(
     }
     if settings.max_tokens is not None:
         body["max_tokens"] = settings.max_tokens
-    if settings.thinking is not None:
-        body["thinking"] = {"type": settings.thinking}
+    if thinking is not None:
+        body["thinking"] = {"type": thinking}
     attempts: list[dict] = []
     outputs = retries = 0
     with httpx.Client(timeout=settings.timeout, transport=transport) as client:
@@ -171,7 +181,11 @@ def request_settings(settings: Settings) -> dict:
     return {
         "model_request": REQUEST_VERSION,
         "model_temperature": "provider_default",
-        "model_thinking": settings.thinking or "provider_default",
+        "model_thinking": (
+            THINKING_POLICY
+            if settings.thinking == "situational"
+            else settings.thinking or "provider_default"
+        ),
         "model_max_tokens": settings.max_tokens,
         "model_timeout": settings.timeout,
         "model_output_attempts": OUTPUT_ATTEMPTS,

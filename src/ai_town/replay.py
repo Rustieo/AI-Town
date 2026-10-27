@@ -6,13 +6,15 @@ Replaying those observations to the model measures, without advancing any world:
 - legality: the proposal is one of `available_actions` (action, target and option);
 - agreement with the decision the run made (rules or expected-utility baseline);
 - stability: how many distinct choices repeated requests produce for one observation;
-- cost: calls, tokens, prefix-cache hits, reasoning tokens and latency.
+- cost: calls, tokens, prefix-cache hits, reasoning tokens and latency;
+- thinking: how often the situational policy switched it on, and why.
 
 The run's own decisions are not changed; nothing is written back.
 """
 
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from statistics import mean
 
 from .agents import SYSTEM_PROMPT, DeepSeekAgent
@@ -67,7 +69,12 @@ def replay(
     limit: int | None = None,
     max_calls: int | None = None,
     transport=None,
+    workers: int = 4,
+    on_progress=None,
 ) -> dict:
+    """Decisions run `workers` at a time, their repeats one after another. `on_progress`
+    receives the report so far after every finished decision, so an interruption keeps
+    what was paid for."""
     events = select(export, conduct_only, limit)
     found = leaks(SYSTEM_PROMPT) + leaks([e["data"]["observation"] for e in events])
     if found:
@@ -77,50 +84,75 @@ def replay(
         )
     tally = Tally(max_calls)
     agent = DeepSeekAgent(settings, transport, tally)
-    rows = []
+    done: dict[int, dict] = {}
     stopped = None
-    for event in events:
-        observation = event["data"]["observation"]
-        original = event["data"]["proposal"]
-        runs = []
-        try:
-            decisions = [agent.decide(observation) for _ in range(repeats)]
-        except BudgetExceeded as error:
-            # A decision is replayed with all its repeats or not at all.
-            stopped = str(error)
-            break
-        for decision in decisions:
-            proposal = decision.proposal.model_dump()
-            failed = decision.audit["technical_failure"]
-            runs.append(
-                {
-                    "proposal": proposal,
-                    "technical_failure": failed,
-                    "legal": None if failed else legal(proposal, observation),
-                    "agrees": None if failed else choice(proposal) == choice(original),
-                    "cited_obligations": decision.audit.get("cited_obligations", []),
-                    "attempts": [
-                        {k: v for k, v in a.items() if k != "response"}
-                        for a in decision.audit["attempts"]
-                    ],
-                }
-            )
-        answered = [r for r in runs if not r["technical_failure"]]
-        rows.append(
+
+    def report() -> dict:
+        rows = [done[i] for i in sorted(done)]
+        return {
+            "settings": {
+                "model": settings.model,
+                "repeats": repeats,
+                "workers": workers,
+                **request_settings(settings),
+            },
+            "summary": {**summarize(rows, tally), "stopped": stopped},
+            "decisions": rows,
+        }
+
+    def one(event: dict) -> dict:
+        # A decision is replayed with all its repeats or not at all.
+        decisions = [agent.decide(event["data"]["observation"]) for _ in range(repeats)]
+        return row(event, decisions)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = {pool.submit(one, event): i for i, event in enumerate(events)}
+        for future in as_completed(futures):
+            if future.cancelled():
+                continue
+            try:
+                done[futures[future]] = future.result()
+            except BudgetExceeded as error:
+                stopped = stopped or str(error)
+                for pending in futures:
+                    pending.cancel()
+                continue
+            if on_progress is not None:
+                on_progress(report())
+    return report()
+
+
+def row(event: dict, decisions: list) -> dict:
+    observation = event["data"]["observation"]
+    original = event["data"]["proposal"]
+    runs = []
+    for decision in decisions:
+        proposal = decision.proposal.model_dump()
+        failed = decision.audit["technical_failure"]
+        runs.append(
             {
-                "event_id": event["id"],
-                "week": observation.get("week"),
-                "company_id": event["actor"],
-                "original": original,
-                "original_policy": event["data"]["audit"].get("policy_version"),
-                "distinct_choices": len({choice(r["proposal"]) for r in answered}),
-                "runs": runs,
+                "proposal": proposal,
+                "technical_failure": failed,
+                "legal": None if failed else legal(proposal, observation),
+                "agrees": None if failed else choice(proposal) == choice(original),
+                "cited_obligations": decision.audit.get("cited_obligations", []),
+                "thinking": decision.audit["thinking"],
+                "thinking_triggers": decision.audit["thinking_triggers"],
+                "attempts": [
+                    {k: v for k, v in a.items() if k != "response"}
+                    for a in decision.audit["attempts"]
+                ],
             }
         )
+    answered = [r for r in runs if not r["technical_failure"]]
     return {
-        "settings": {"model": settings.model, "repeats": repeats, **request_settings(settings)},
-        "summary": {**summarize(rows, tally), "stopped": stopped},
-        "decisions": rows,
+        "event_id": event["id"],
+        "week": observation.get("week"),
+        "company_id": event["actor"],
+        "original": original,
+        "original_policy": event["data"]["audit"].get("policy_version"),
+        "distinct_choices": len({choice(r["proposal"]) for r in answered}),
+        "runs": runs,
     }
 
 
@@ -142,6 +174,16 @@ def summarize(rows: list[dict], tally: Tally) -> dict:
     ]
     prompt = tally.usage.get("prompt_tokens", 0)
     latencies = [a["latency_s"] for a in attempts if "latency_s" in a]
+    # Repeats of one observation hit the cache almost fully; the first request of each
+    # decision shows what a run would see.
+    first = [
+        a["usage"]
+        for row in rows
+        if row["runs"]
+        for a in row["runs"][0]["attempts"][-1:]
+        if a.get("usage")
+    ]
+    first_prompt = sum(u["prompt_tokens"] for u in first)
     return {
         "decisions": len(rows),
         "requests": tally.calls,
@@ -160,6 +202,12 @@ def summarize(rows: list[dict], tally: Tally) -> dict:
         ),
         "tokens": tally.usage,
         "cache_hit_rate": tally.usage.get("cache_hit_tokens", 0) / prompt if prompt else None,
+        "first_call_cache_hit_rate": (
+            sum(u["cache_hit_tokens"] for u in first) / first_prompt if first_prompt else None
+        ),
+        "mean_first_call_prompt_tokens": first_prompt / len(first) if first else None,
+        "thinking_rate": rate([r["thinking"] == "enabled" for r in runs]),
+        "thinking_triggers": dict(Counter(t for r in runs for t in r["thinking_triggers"])),
         "mean_latency_s": round(mean(latencies), 3) if latencies else None,
         "served_models": dict(
             Counter(a["usage"]["served_model"] for a in attempts if a.get("usage"))

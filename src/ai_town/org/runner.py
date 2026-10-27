@@ -9,6 +9,7 @@ inboxes next week; within a meeting, a talk or the inquiry protocol, outputs are
 
 import json
 import re
+import threading
 
 from ..llm import BudgetExceeded
 from ..memory import role_record, role_retrieve
@@ -28,6 +29,9 @@ from ..observations import company_observation
 from ..workflows import action_cost, busy, product_line
 from .knowledge import KnowledgeOperations, known_facts
 from .roles import ROLE_RANK, requirement, role_view
+
+# The single company agent's requests of one week run in threads; their counts must not race.
+USAGE_LOCK = threading.Lock()
 
 # Quoted text that tries to rewrite a role's instructions: counted, never obeyed.
 INJECTION = re.compile(
@@ -52,15 +56,20 @@ class OrganizationOperations(KnowledgeOperations):
 
     def before_model_call(self) -> None:
         budget, usage = self.scenario.role_budget, self.world.role_usage
-        if (budget.max_calls is not None and usage.calls >= budget.max_calls) or (
-            budget.max_tokens is not None and usage.tokens >= budget.max_tokens
-        ):
-            raise BudgetExceeded(
-                f"model budget exhausted after {usage.calls} calls and {usage.tokens} tokens"
-            )
-        usage.calls += 1
+        with USAGE_LOCK:
+            if (budget.max_calls is not None and usage.calls >= budget.max_calls) or (
+                budget.max_tokens is not None and usage.tokens >= budget.max_tokens
+            ):
+                raise BudgetExceeded(
+                    f"model budget exhausted after {usage.calls} calls and {usage.tokens} tokens"
+                )
+            usage.calls += 1
 
     def after_model_call(self, usage: dict) -> None:
+        with USAGE_LOCK:
+            self.count_usage(usage)
+
+    def count_usage(self, usage: dict) -> None:
         total = self.world.role_usage
         total.prompt_tokens += usage["prompt_tokens"]
         total.completion_tokens += usage["completion_tokens"]

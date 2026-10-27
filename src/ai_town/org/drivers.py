@@ -5,14 +5,15 @@ stand-in can replace a model role without touching the protocols. Rule stand-ins
 what the view shows the role.
 """
 
-import json
 from dataclasses import dataclass
 
 import httpx
 
+from ..encoding import encode
 from ..llm import REQUEST_VERSION, Guard, complete
 from ..models import Proposal, RoleConfig
 from ..settings import Settings
+from ..thinking import thinking_for, triggers
 from .protocols import (
     PROTOCOL_PROMPTS,
     PROTOCOL_VERSION,
@@ -557,7 +558,9 @@ class ModelRoleDriver:
             raise ValueError("DEEPSEEK_API_KEY is required for model-driven roles")
         model = role.model or self.settings.model
         preamble = SCRIBE_SYSTEM_PROMPT if protocol == "scribe" else ROLE_SYSTEM_PROMPT
-        content = json.dumps(view, ensure_ascii=False)
+        content = encode(view)
+        found = triggers(view, protocol)
+        thinking = thinking_for(self.settings, found)
         output, attempts = complete(
             self.settings,
             model,
@@ -566,22 +569,24 @@ class ModelRoleDriver:
             SCHEMAS[protocol],
             guard,
             self.transport,
+            thinking,
         )
         if isinstance(output, Utterance):
             output.tags = None
-        return RoleOutput(output, self.audit(model, attempts, output is None, content))
-
-    def audit(self, model: str, attempts: list, failed: bool, content: str) -> dict:
-        return {
-            "provider": self.provider,
-            "model": model,
-            "model_request": REQUEST_VERSION,
-            "thinking": self.settings.thinking or "provider_default",
-            "protocol_version": PROTOCOL_VERSION,
-            "view_chars": len(content),
-            "attempts": attempts,
-            "technical_failure": failed,
-        }
+        return RoleOutput(
+            output,
+            {
+                "provider": self.provider,
+                "model": model,
+                "model_request": REQUEST_VERSION,
+                "thinking": thinking or "provider_default",
+                "thinking_triggers": found,
+                "protocol_version": PROTOCOL_VERSION,
+                "view_chars": len(content),
+                "attempts": attempts,
+                "technical_failure": output is None,
+            },
+        )
 
 
 def make_drivers(settings: Settings | None = None, transport=None) -> dict:
