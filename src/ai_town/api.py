@@ -93,6 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             company_id,
             scenario.learning_enabled,
             scenario.rule_pack,
+            scenario.observation_limit,
+            scenario.utility.horizon_weeks,
         )
 
     @app.get("/runs/{run_id}/metrics")

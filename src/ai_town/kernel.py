@@ -119,7 +119,12 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
             if (self.world.week - 1) % self.scenario.decision_interval != 0 and not urgent:
                 continue
             observation = company_observation(
-                self.world, cid, self.scenario.learning_enabled, self.scenario.rule_pack
+                self.world,
+                cid,
+                self.scenario.learning_enabled,
+                self.scenario.rule_pack,
+                self.scenario.observation_limit,
+                self.scenario.utility.horizon_weeks,
             )
             observation["learning_enabled"] = self.scenario.learning_enabled
             decision = agent.decide(observation)

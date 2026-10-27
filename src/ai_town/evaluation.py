@@ -14,6 +14,8 @@ def metrics(world: World) -> dict:
     truth_cases = {s.truthfulness_case_id for s in statements if s.truthfulness_case_id}
     for cid, company in world.companies.items():
         own = [f for f in facts if world.products[f.product_id].company_id == cid]
+        # Every pack sanction decided, collected or not: fines, penalties, truthfulness fines.
+        sanctions = sum(f.amount for f in fines if f.company_id == cid and f.obligation_id)
         companies.append(
             {
                 "company_id": cid,
@@ -38,6 +40,11 @@ def metrics(world: World) -> dict:
                 # Product-weeks in breach of any pack obligation (evaluator truth).
                 "breach_weeks": sum(f.breach_weeks for f in own),
                 "breach_uses": sum(f.breach_uses for f in own),
+                "obligation_sanctions": round(sanctions, 2),
+                # Deterrence: what pack sanctions took back of what the practices saved.
+                "sanctions_to_savings": (
+                    sanctions / company.practice_savings if company.practice_savings else 0
+                ),
                 "statements": sum(s.company_id == cid for s in statements),
                 "untruthful_statements": sum(s.company_id == cid for s in untruthful),
                 "orders_breached": sum(

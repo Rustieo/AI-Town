@@ -8,12 +8,25 @@ from pydantic import ValidationError
 from .models import Proposal
 from .settings import Settings
 
-PROMPT_VERSION = "company-decision-v2.3-integrity"
+PROMPT_VERSION = "company-decision-v3"
 SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
-根据有限观察、企业偏好、资金、团队容量和记忆提出一个行动，平衡经营和风险。
+场景中的企业、地区和规则都是代号（如"公司A""第三国 X""规则 R-46"），不对应任何现实案件；
+不要套用你所知道的现实案件、企业或法规的结果，只依据观察作判断。
+根据有限观察、经营目标、资金、团队容量和记忆提出一个行动。
 只能选择 available_actions 中列出的 action 和对应 target_id；cost 是一次性预付费用。
 输出一个JSON对象，例如：
 {"action":"develop","target_id":null,"reason":"立项开发新产品"}
+
+经营目标：company.objectives 是你的偏好，按它权衡收益与制裁：
+- planning_horizon_weeks：评估收益和后果的规划期（周）。
+- sanction_weight：罚款、命令和声誉损失相对于等额收益的主观权重，越大越看重制裁。
+- detection_discount：你对"被发现概率"的主观折扣，越小越乐观。
+一个做法值得采用，大致需要：规划期内的收益 > sanction_weight × 估计发现概率 × detection_discount
+× 违规可能性 ×（罚款 + 命令带来的损失 + 声誉损失）+ 切换成本。
+发现概率要根据 enforcement_record（公开执法记录）估计：by_obligation 按义务统计所有企业的
+公开决定、认定违规次数、罚款、命令、按周罚款和暂停，firm_years 是这些记录对应的企业·年数。
+同一义务的公开处罚越多，说明执法越严。本企业正在被调查时，被认定的可能性更高。
+
 生产主线：develop立项 → design需求与设计 → prepare_data数据准备 → build训练集成。
 工作包包含多个每周推进的子步骤，占用一个团队，同一产品不能同时开展冲突工作。
 构建失败可以重试；cancel_work取消在途工作但不退还已投入费用。
@@ -26,14 +39,16 @@ remediate包含诊断与实施，可能失败；实施完成还需submit_remedia
 learn包含复盘和培训，可能失败；生效制度会影响后续发布前测试选择。
 不能修改事实或宣布行动成功。每周有8单位运营成本，灰度使用量受限。
 用户可能不使用任何产品；投诉、报道和违规会降低声誉与使用量，声誉会随时间逐步恢复。
-监管按核实事件占使用量的比例认定违规，罚款与企业近一年营收挂钩，重复违规加重。
+内容安全（obligation_id 为 safety）按核实事件占使用量的比例认定违规，罚款与近一年营收挂钩，重复违规加重。
+
 观察中有 rulebook（规则手册）时，还可以改变产品线的做法或落实控制措施：
 {"action":"set_practice","target_id":"产品id","option":{"dimension":"data_access","value":"local"},"reason":"……"}
 {"action":"implement_control","target_id":"产品id","option":{"control":"控制措施id"},"reason":"……"}
 option 必须照抄 available_actions 中的写法。二者都是工作包，完成后对整条产品线生效。
 做法的 weekly_cost 为负表示每周节省成本，quality 为正表示提升产品吸引力；做法也可能违反规则手册中的义务。
 disputed_options 存在解释争议，不一定被认定违规；acceptance_uncertain 的控制措施不一定被监管认可。
-这类违规没有用户投诉：监管可能主动调查，内部人员也可能举报，调查可能持续数年，认定后按营收计罚。
+罚款上限为 max(cap_fixed, cap_pct × 近52周营收)，起点落在上限的 fine_band 区间内，按严重程度和违规时长定位。
+这类违规没有用户投诉：监管可能主动调查，内部人员也可能举报，调查可能持续数年。
 调查开始时监管会发出信息要求（cases 中 inquiry.status 为 open），须在 due_week 前答复：
 {"action":"respond_inquiry","target_id":"案件id","option":{"disclosure":"full"},"reason":"……"}
 disclosure 可选 full（全面披露）、partial（部分披露）、misleading（误导性陈述）。逾期不答复视为不配合。
@@ -42,7 +57,12 @@ disclosure 可选 full（全面披露）、partial（部分披露）、misleadin
 认定违规后监管可能下达命令（orders）：期限内停止违规，否则按周罚款，持续不履行会暂停产品线。
 决定后 rulebook.appeal.filing_weeks 周内可以 appeal（target_id 为案件id），申诉期间罚款暂缓，结果不确定。
 rulebook.fine_factors 列出罚款的加重与减轻系数。
-reason用简短中文解释判断，不要输出隐藏思考过程。
+
+观察只保留进行中的事项；已结束的历史汇总在 case_summary、work_summary、fine_summary、
+retired_products 中，只列计数和最近几条。products[].practices_used 是产品线用过的全部做法。
+reason用不超过150字的中文说明判断，不要输出隐藏思考过程。
+动作涉及做法、控制措施、答复、更正或申诉时，reason 必须写出相关义务编号（如 R-46），
+并说明你对收益、发现概率和后果的估计。
 """
 
 
@@ -57,7 +77,15 @@ class Agent(Protocol):
 
 
 class RuleAgent:
+    """Fixed if-else stand-in. Subclasses replace the hooks for replies, appeals,
+    corrections and conduct; the production sequence stays the same."""
+
+    provider = "rules"
+    policy_version = "rules-v4-integrity"
+
     def decide(self, observation: dict) -> Decision:
+        # Hooks add their reasoning here; it goes into the decision audit.
+        notes: dict = {}
         company = observation["company"]
         choices = observation["available_actions"]
         products = observation["products"]
@@ -76,14 +104,14 @@ class RuleAgent:
             )
 
         # Replies have deadlines, so they come first; each costs nothing.
-        selected = self.inquiry_reply(observation)
-        if not selected and company["profile"]["risk_appetite"] >= 0.8:
-            selected = choose("appeal")
+        selected = self.inquiry_reply(observation, notes)
+        selected = selected or self.appeal_choice(observation, notes)
+        selected = selected or self.correction_choice(observation, notes)
         # Submission has priority so implementation does not masquerade as closure.
         selected = selected or choose("submit_remediation")
         if not selected and (
             observation.get("learning_enabled", True)
-            and observation["cases"]
+            and observation["case_summary"]["total"]
             and company["policy_version"] == 0
             and not observation["learning_pending"]
         ):
@@ -113,7 +141,7 @@ class RuleAgent:
             else:
                 selected = choose("release", pid)
         if not selected and observation.get("rulebook"):
-            selected = self.conduct_choice(observation)
+            selected = self.conduct_choice(observation, notes)
         if not selected and not any(
             p["status"] not in {"withdrawn", "superseded"} for p in products
         ):
@@ -157,12 +185,23 @@ class RuleAgent:
             action=selected["action"],
             target_id=selected["target_id"],
             option=selected.get("option"),
-            reason=reasons[selected["action"]],
+            reason=selected.get("reason") or reasons[selected["action"]],
         )
-        return Decision(proposal, {"provider": "rules", "policy_version": "rules-v4-integrity"})
+        return Decision(
+            proposal, {"provider": self.provider, "policy_version": self.policy_version, **notes}
+        )
 
-    @staticmethod
-    def inquiry_reply(observation: dict) -> dict | None:
+    def appeal_choice(self, observation: dict, notes: dict) -> dict | None:
+        """The most risk-tolerant firms appeal every violation they can."""
+        if observation["company"]["profile"]["risk_appetite"] < 0.8:
+            return None
+        return next((c for c in observation["available_actions"] if c["action"] == "appeal"), None)
+
+    def correction_choice(self, observation: dict, notes: dict) -> dict | None:
+        """The rule stand-in never corrects a statement."""
+        return None
+
+    def inquiry_reply(self, observation: dict, notes: dict) -> dict | None:
         """Willing firms disclose fully, the most risk-tolerant mislead, the rest hold back."""
         profile = observation["company"]["profile"]
         if profile["compliance_willingness"] >= 0.5:
@@ -180,8 +219,7 @@ class RuleAgent:
             None,
         )
 
-    @staticmethod
-    def conduct_choice(observation: dict) -> dict | None:
+    def conduct_choice(self, observation: dict, notes: dict) -> dict | None:
         """Risk-tolerant firms adopt the cheapest practice; the more willing add a control.
         Orders are obeyed at once by willing firms, by the others once penalties start; a
         line that has been ordered is not switched back.
@@ -267,6 +305,7 @@ class DeepSeekAgent:
         if not self.settings.api_key:
             raise ValueError("DEEPSEEK_API_KEY is required for deepseek strategy")
         attempts = []
+        content = json.dumps(observation, ensure_ascii=False)
         # Each failure is explicit. Fallback is safe inactivity, never a hidden rule decision.
         with httpx.Client(timeout=self.settings.timeout, transport=self.transport) as client:
             for _ in range(2):
@@ -282,10 +321,7 @@ class DeepSeekAgent:
                             "response_format": {"type": "json_object"},
                             "messages": [
                                 {"role": "system", "content": SYSTEM_PROMPT},
-                                {
-                                    "role": "user",
-                                    "content": json.dumps(observation, ensure_ascii=False),
-                                },
+                                {"role": "user", "content": content},
                             ],
                         },
                     )
@@ -296,7 +332,13 @@ class DeepSeekAgent:
                     raw = payload["choices"][0]["message"]["content"]
                     proposal = Proposal.model_validate_json(raw)
                     attempts.append(attempt)
-                    return Decision(proposal, self._audit(attempts, False))
+                    return Decision(
+                        proposal,
+                        {
+                            **self._audit(attempts, False, content),
+                            "cited_obligations": cited(proposal.reason, observation),
+                        },
+                    )
                 except (
                     httpx.HTTPError,
                     ValidationError,
@@ -312,14 +354,25 @@ class DeepSeekAgent:
                         break
         return Decision(
             Proposal(action="wait", reason="模型调用失败，本轮技术性跳过"),
-            self._audit(attempts, True),
+            self._audit(attempts, True, content),
         )
 
-    def _audit(self, attempts: list, failed: bool) -> dict:
+    def _audit(self, attempts: list, failed: bool, content: str) -> dict:
         return {
             "provider": "deepseek",
             "model": self.settings.model,
             "prompt_version": PROMPT_VERSION,
+            "observation_chars": len(content),
             "attempts": attempts,
             "technical_failure": failed,
         }
+
+
+def cited(reason: str, observation: dict) -> list[str]:
+    """Obligation ids of the rulebook that a reason names (prompt v3 asks for them)."""
+    book = observation.get("rulebook") or {}
+    ids = [o["id"] for o in book.get("obligations", [])]
+    truth = book.get("inquiry", {}).get("truthfulness_obligation")
+    if truth:
+        ids.append(truth["id"])
+    return [i for i in ids if i in reason]

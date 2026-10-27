@@ -1,6 +1,15 @@
+import json
+
 from .memory import retrieve
-from .models import RulePack, World
+from .models import Company, RulePack, World
+from .regulator import SEVERITY_BANDS, annual_turnover
 from .workflows import available_actions, occupied
+
+RETIRED = {"withdrawn", "superseded"}
+FINISHED_WORK = {"completed", "failed", "cancelled"}
+SETTLED_TASKS = {"closed", "cancelled"}
+# Obligation key of decisions under the complaint-based safety rule.
+SAFETY = "safety"
 
 
 def rulebook(pack: RulePack) -> dict:
@@ -25,6 +34,10 @@ def rulebook(pack: RulePack) -> dict:
                 "disputed_options": [k for k, v in o.interpretation.items() if v < 1],
                 "satisfied_by_controls": o.breach_rule.unless_controls,
                 "fine_cap": f"max({o.cap_fixed}, {o.cap_pct:.0%} × 近52周营收)",
+                # Published guidance: where in the cap a fine starts, by severity.
+                "fine_band": list(SEVERITY_BANDS[o.severity]),
+                "cap_fixed": o.cap_fixed,
+                "cap_pct": o.cap_pct,
                 **(
                     {
                         "order": {
@@ -33,6 +46,8 @@ def rulebook(pack: RulePack) -> dict:
                             "weekly_penalty": f"max({o.remedy.penalty_fixed}, "
                             f"{o.remedy.penalty_pct:.0%} × 近52周平均周营收)",
                             "suspension_after_penalty_weeks": o.remedy.suspend_after_weeks,
+                            "penalty_fixed": o.remedy.penalty_fixed,
+                            "penalty_pct": o.remedy.penalty_pct,
                         }
                     }
                     if o.remedy
@@ -86,6 +101,9 @@ def rulebook(pack: RulePack) -> dict:
                 "title": truth.title,
                 "severity": truth.severity,
                 "fine_cap": f"max({truth.cap_fixed}, {truth.cap_pct:.0%} × 近52周营收)",
+                "fine_band": list(SEVERITY_BANDS[truth.severity]),
+                "cap_fixed": truth.cap_fixed,
+                "cap_pct": truth.cap_pct,
             },
         }
     if enforcement.appeal:
@@ -98,14 +116,157 @@ def rulebook(pack: RulePack) -> dict:
     return book
 
 
+def objectives(company: Company, horizon_weeks: int) -> dict:
+    """Business objective weights shared by the expected-utility baseline and the LLM prompt."""
+    profile = company.profile
+    return {
+        "planning_horizon_weeks": horizon_weeks,
+        # Subjective weight on fines, orders and reputational loss relative to money earned.
+        "sanction_weight": round(1 + 2 * profile.compliance_willingness, 4),
+        # Multiplies the firm's own estimate of being caught; lower means more optimistic.
+        "detection_discount": round(1 - 0.5 * profile.risk_appetite, 4),
+    }
+
+
+def enforcement_record(world: World, recent: int = 5) -> dict:
+    """What anyone can read in the public record: decisions, fines, orders and appeals of
+    every company, tallied per obligation. No lead, channel or investigation detail."""
+    by_obligation: dict[str, dict] = {}
+
+    def tally(key: str) -> dict:
+        return by_obligation.setdefault(
+            key,
+            {
+                "decisions": 0,
+                "violations": 0,
+                "fines": 0.0,
+                "orders": 0,
+                "orders_breached": 0,
+                "suspensions": 0,
+                "appeals_decided": 0,
+                "appeals_reduced": 0,
+            },
+        )
+
+    decided = sorted(
+        (
+            c
+            for c in world.cases.values()
+            if c.decision_week is not None and c.outcome != "order_breached"
+        ),
+        key=lambda c: (c.decision_week, c.id),
+    )
+    for case in decided:
+        entry = tally(case.obligation_ids[0] if case.obligation_ids else SAFETY)
+        entry["decisions"] += 1
+        if case.outcome == "violation":
+            entry["violations"] += 1
+            entry["fines"] += (case.fine_assessment or {}).get("amount", 0)
+        if case.appeal and case.appeal.decided_week is not None:
+            entry["appeals_decided"] += 1
+            entry["appeals_reduced"] += case.appeal.status == "reduced"
+    for order in world.orders.values():
+        entry = tally(order.obligation_id)
+        entry["orders"] += 1
+        entry["orders_breached"] += order.breach_case_id is not None
+        entry["suspensions"] += order.suspended_week is not None
+    for entry in by_obligation.values():
+        entry["fines"] = round(entry["fines"], 2)
+    return {
+        "companies": len(world.companies),
+        "companies_operating": sum(c.active for c in world.companies.values()),
+        # Every company counts from week 0: the exposure behind the tallies.
+        "firm_years": round(len(world.companies) * world.week / 52, 4),
+        "by_obligation": dict(sorted(by_obligation.items())),
+        "recent_decisions": [
+            {
+                "week": c.decision_week,
+                "company_id": c.company_id,
+                "obligation_id": c.obligation_ids[0] if c.obligation_ids else SAFETY,
+                "outcome": c.outcome,
+                "fine": (c.fine_assessment or {}).get("amount"),
+            }
+            for c in decided[-recent:]
+        ],
+    }
+
+
+# Lists shortened, in this order, until the observation fits its limit. All are history the
+# agent can do without; current products, open matters and available actions are never cut.
+TRIMS = (
+    ("memories", 4),
+    ("feedback", 2),
+    ("public_reports", 3),
+    ("artifacts", 3),
+    ("enforcement_record.recent_decisions", 2),
+    ("case_summary.recent_closed", 1),
+    ("work_summary.recent_finished", 1),
+    ("fine_summary.recent_paid", 1),
+    ("memories", 0),
+    ("feedback", 0),
+    ("public_reports", 0),
+    ("artifacts", 0),
+    ("enforcement_record.recent_decisions", 0),
+    ("case_summary.recent_closed", 0),
+    ("work_summary.recent_finished", 0),
+    ("fine_summary.recent_paid", 0),
+)
+
+
+def size(observation: dict) -> int:
+    return len(json.dumps(observation, ensure_ascii=False))
+
+
+def fit(observation: dict, limit: int) -> dict:
+    """Cut summarised history until the JSON observation is at most `limit` characters.
+
+    If open matters alone exceed the limit, the observation stays over it and says so.
+    """
+    trimmed = []
+    # Measured with the meta block in place; `chars` holds as many digits as the limit.
+    observation["observation_meta"] = {"limit": limit, "trimmed": trimmed, "chars": limit}
+    for path, keep in TRIMS:
+        if size(observation) <= limit:
+            break
+        *parents, key = path.split(".")
+        holder = observation
+        for parent in parents:
+            holder = holder.get(parent, {})
+        if len(holder.get(key, [])) > keep:
+            holder[key] = holder[key][-keep:] if keep else []
+            trimmed.append(path)
+    # Writing the count can change its own number of digits; settle on a fixed point.
+    while observation["observation_meta"]["chars"] != size(observation):
+        observation["observation_meta"]["chars"] = size(observation)
+    return observation
+
+
 def company_observation(
-    world: World, company_id: str, learning_enabled: bool = True, pack: RulePack | None = None
+    world: World,
+    company_id: str,
+    learning_enabled: bool = True,
+    pack: RulePack | None = None,
+    limit: int | None = None,
+    horizon_weeks: int = 104,
 ) -> dict:
     """Explicit allowlist: hidden risk, actual harm, rivals' finances never enter prompts.
 
     Compliance facts and this run's rule draws are evaluator-only and never included.
+    Active matters are shown in full; finished history is reduced to counts and the most
+    recent few entries, and `limit` caps the JSON length (`fit`).
     """
     company = world.companies[company_id]
+    own = [p for p in world.products.values() if p.company_id == company_id]
+    current = [p for p in own if p.status not in RETIRED]
+    candidates = {p.id for p in current if p.status in {"development", "pilot"}}
+    cases = [c for c in world.cases.values() if c.company_id == company_id]
+    closed = [c for c in cases if c.status == "closed"]
+    outcomes: dict[str, int] = {}
+    for case in closed:
+        outcomes[case.outcome] = outcomes.get(case.outcome, 0) + 1
+    tasks = [t for t in world.remediations.values() if t.company_id == company_id]
+    works = [w for w in world.work_items.values() if w.company_id == company_id]
+    finished = [w for w in works if w.status in FINISHED_WORK]
     observation = {
         "week": world.week,
         "company": {
@@ -115,32 +276,74 @@ def company_observation(
             "capability": company.capability,
             "reputation": company.reputation,
             "policy_version": company.policy_version,
+            "annual_turnover": round(annual_turnover(company.recent_revenue), 2),
+            "weekly_revenue": company.recent_revenue[-1] if company.recent_revenue else 0.0,
+            "objectives": objectives(company, horizon_weeks),
         },
         "products": [
-            p.model_dump(exclude={"latent_risk", "conduct"})
-            for p in world.products.values()
-            if p.company_id == company_id
+            {
+                **p.model_dump(exclude={"latent_risk", "conduct", "feedback_ids"}),
+                "feedback_count": len(p.feedback_ids),
+            }
+            for p in current
         ],
+        "retired_products": {
+            "count": len(own) - len(current),
+            "recent": [p.id for p in own if p.status in RETIRED][-3:],
+        },
         "feedback": [
             e.model_dump(exclude={"conduct"})
             for e in world.evidence.values()
             if company_id in e.visibility
-        ][-10:],
-        # The channel that opened a case is not disclosed to the company.
+        ][-5:],
+        # Open cases in full; the channel that opened a case is not disclosed to the company.
         "cases": [
-            c.model_dump(exclude={"trigger"})
-            for c in world.cases.values()
-            if c.company_id == company_id
+            c.model_dump(exclude={"trigger", "jurisdiction"}) for c in cases if c.status != "closed"
         ],
-        "remediations": [
-            r.model_dump() for r in world.remediations.values() if r.company_id == company_id
-        ],
+        "case_summary": {
+            "total": len(cases),
+            "closed_by_outcome": dict(sorted(outcomes.items())),
+            "recent_closed": [
+                {
+                    "id": c.id,
+                    "obligation_id": c.obligation_ids[0] if c.obligation_ids else SAFETY,
+                    "outcome": c.outcome,
+                    "decision_week": c.decision_week,
+                    "fine": (c.fine_assessment or {}).get("amount"),
+                    **({"appeal": c.appeal.status} if c.appeal else {}),
+                }
+                for c in sorted(closed, key=lambda c: (c.decision_week or 0, c.id))[-3:]
+            ],
+        },
+        "remediations": [t.model_dump() for t in tasks if t.status not in SETTLED_TASKS],
+        "remediation_summary": {
+            status: sum(t.status == status for t in tasks) for status in sorted(SETTLED_TASKS)
+        },
+        # Running work, and all work on candidates still heading for release.
         "work_items": [
-            w.model_dump() for w in world.work_items.values() if w.company_id == company_id
+            w.model_dump(exclude={"outputs", "owners"})
+            for w in works
+            if w.status == "running" or w.target_id in candidates
         ],
+        "work_summary": {
+            **{s: sum(w.status == s for w in finished) for s in sorted(FINISHED_WORK)},
+            "recent_finished": [
+                {
+                    "id": w.id,
+                    "action": w.action,
+                    "target_id": w.target_id,
+                    "status": w.status,
+                    "finished_week": w.finished_week,
+                    **({"option": w.option} if w.option else {}),
+                }
+                for w in sorted(finished, key=lambda w: (w.finished_week or 0, w.id))[-5:]
+            ],
+        },
         "artifacts": [
-            a.model_dump() for a in world.artifacts.values() if a.company_id == company_id
-        ][-30:],
+            a.model_dump()
+            for a in world.artifacts.values()
+            if a.company_id == company_id and a.product_id in {p.id for p in current}
+        ][-6:],
         "available_actions": available_actions(world, company_id, learning_enabled, pack),
         "capacity": {
             "total": company.profile.work_capacity,
@@ -153,27 +356,49 @@ def company_observation(
             for w in world.work_items.values()
         )
         or any(e.kind == "learning_complete" and e.target_id == company_id for e in world.queue),
-        "public_reports": world.public_reports[-10:],
+        "public_reports": world.public_reports[-8:],
+        "enforcement_record": enforcement_record(world),
         "memories": retrieve(company),
     }
     if pack is not None:
         observation["rulebook"] = rulebook(pack)
         observation["company"]["practice_savings"] = company.practice_savings
+        # The firm knows every practice its lines have run under, though not for how long.
+        for product in observation["products"]:
+            line = product["line_id"] or product["id"]
+            used = {d: set() for d in pack.dimensions}
+            for p in own:
+                if (p.line_id or p.id) == line:
+                    for spell in p.conduct:
+                        for d, option in spell.practices.items():
+                            used.setdefault(d, set()).add(option)
+            product["practices_used"] = {d: sorted(v) for d, v in used.items()}
+        open_cases = {c.id for c in cases if c.status != "closed"}
         # The company knows what it replied; whether the reply was true, and whether it has
         # been exposed, is evaluator data (exposure shows only as a truthfulness case).
+        # Replies in open cases, and replies the company could still correct, stay listed.
         observation["statements"] = [
             s.model_dump(
                 include={"id", "case_id", "obligation_id", "week", "disclosure", "corrected_week"}
             )
             for s in world.statements.values()
             if s.company_id == company_id
+            and (s.case_id in open_cases or (s.disclosure != "full" and s.corrected_week is None))
         ]
         observation["orders"] = [
             o.model_dump() for o in world.orders.values() if o.company_id == company_id
         ]
+        fines = [f for f in world.fine_records.values() if f.company_id == company_id]
+        paid = [f for f in fines if f.status == "paid"]
         observation["fines"] = [
-            f.model_dump(exclude={"assessment"})
-            for f in world.fine_records.values()
-            if f.company_id == company_id
-        ][-20:]
-    return observation
+            f.model_dump(exclude={"assessment"}) for f in fines if f.status != "paid"
+        ]
+        observation["fine_summary"] = {
+            "paid_count": len(paid),
+            "paid_total": round(sum(f.amount for f in paid), 2),
+            "recent_paid": [
+                {"id": f.id, "case_id": f.case_id, "amount": f.amount, "paid_week": f.paid_week}
+                for f in paid[-3:]
+            ],
+        }
+    return fit(observation, limit) if limit is not None else observation

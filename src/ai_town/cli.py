@@ -13,7 +13,7 @@ def main():
     serve = commands.add_parser("serve", help="Start local FastAPI service")
     serve.add_argument("--port", type=int, default=8000)
     run = commands.add_parser("run", help="Create and complete a simulation")
-    run.add_argument("--strategy", choices=["rules", "deepseek"], default="deepseek")
+    run.add_argument("--strategy", choices=["rules", "utility", "deepseek"], default="deepseek")
     run.add_argument("--weeks", type=int, default=16)
     run.add_argument("--seed", type=int, default=42)
     run.add_argument("--decision-interval", type=int, default=4)

@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=obligations-2";
+import { TownMap } from "./map.js?v=obligations-3";
 import {
   ACTIONS,
   KINDS,
@@ -15,9 +15,14 @@ import {
   latestDecision,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=obligations-2";
+} from "./model.mjs?v=obligations-3";
 
 const $ = (id) => document.getElementById(id);
+const STRATEGIES = {
+  rules: "规则决策",
+  utility: "期望效用决策",
+  deepseek: "DeepSeek 决策",
+};
 const state = {
   run: null,
   world: null,
@@ -411,8 +416,7 @@ function renderControls() {
         : "最新状态";
   $("week-label").innerHTML =
     `WEEK <b>${String(world?.week ?? 0).padStart(2, "0")}</b> / ${run?.config.weeks ?? 16}`;
-  const strategy =
-    run?.config.strategy === "deepseek" ? "DeepSeek 决策" : "规则决策";
+  const strategy = STRATEGIES[run?.config.strategy] ?? "规则决策";
   $("playback-status").textContent = !exists
     ? "创建实验后即可推进时间"
     : stopping
@@ -569,7 +573,7 @@ function renderInspector() {
         )
         .join("") || '<p class="quiet">目前没有监管案件。</p>';
   $("inspector-content").innerHTML =
-    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${decision ? `${esc(ACTIONS[decision.data.proposal.action])} · ${esc(decision.data.proposal.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : state.run.config.strategy === "deepseek" ? "由 DeepSeek 生成决策" : "由规则策略生成决策"}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button></div><div role="tabpanel">${records}</div>`;
+    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${decision ? `${esc(ACTIONS[decision.data.proposal.action])} · ${esc(decision.data.proposal.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button></div><div role="tabpanel">${records}</div>`;
 }
 function renderInstitution() {
   const w = state.world,
@@ -686,10 +690,12 @@ $("empty-create").onclick = openNew;
 for (const button of document.querySelectorAll("[data-close]"))
   button.onclick = () => button.closest("dialog").close();
 $("new-form").elements.strategy.onchange = (e) => {
-  $("strategy-note").textContent =
-    e.target.value === "deepseek"
-      ? "使用后端 .env 中的 DeepSeek 配置，推进时会发起付费模型请求；失败会记录并跳过该次决策。"
-      : "规则策略可重复运行，适合探索完整的合规闭环。";
+  $("strategy-note").textContent = {
+    deepseek:
+      "使用后端 .env 中的 DeepSeek 配置，推进时会发起付费模型请求；失败会记录并跳过该次决策。",
+    utility:
+      "期望效用基线按偏好参数和公开执法记录权衡做法收益与预期制裁，可重复运行。",
+  }[e.target.value] ?? "规则策略可重复运行，适合探索完整的合规闭环。";
 };
 $("new-form").onsubmit = async (e) => {
   e.preventDefault();

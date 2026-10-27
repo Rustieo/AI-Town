@@ -324,11 +324,54 @@ class RulePack(Model):
         return any(o.id == obligation_id for o in self.obligations)
 
 
+class UtilityConfig(Model):
+    """Expected-utility baseline (§6.3). Every value is an initial assumption.
+
+    The firm compares each practice and control against its current conduct:
+    ΔU = H × weekly benefit − λ × p̂ × P(breach) × expected sanction − one-off costs,
+    with λ = 1 + 2 × compliance_willingness and p̂ = detection estimate × (1 − 0.5 × risk_appetite).
+    """
+
+    horizon_weeks: int = Field(default=104, ge=1, le=520)
+    # Logit temperature in cash units; 0 picks the best candidate deterministically.
+    temperature: float = Field(default=10, ge=0)
+    # Beta prior on the annual chance a firm is sanctioned under an obligation, updated with
+    # the public enforcement record: (prior_rate × strength + sanctions) / (strength + firm-years).
+    prior_rate: float = Field(default=0.1, gt=0, lt=1)
+    prior_strength: float = Field(default=2, gt=0)
+    # Beliefs about what the rulebook leaves open: that a disputed option is held to be
+    # covered, and that a control marked uncertain is accepted.
+    disputed_belief: float = Field(default=0.5, ge=0, le=1)
+    acceptance_belief: float = Field(default=0.5, ge=0, le=1)
+    # Weeks of revenue a public violation is believed to cost through reputation.
+    reputation_weeks: float = Field(default=5, ge=0)
+    # Proportional revenue change per proportional change in product quality.
+    quality_elasticity: float = Field(default=0.7, ge=0)
+    # Replies to information requests: the chance an investigation obtains the record, how
+    # much a partial or misleading reply is believed to lower it, and the chance an untrue
+    # reply surfaces within the horizon.
+    record_belief: float = Field(default=0.8, ge=0, le=1)
+    evasion_belief: dict[Literal["partial", "misleading"], float] = Field(
+        default_factory=lambda: {"partial": 0.3, "misleading": 0.6}
+    )
+    exposure_belief: float = Field(default=0.3, ge=0, le=1)
+    # Share of a fine an appeal is expected to remove.
+    appeal_belief: float = Field(default=0.15, ge=0, le=1)
+
+    @field_validator("evasion_belief")
+    @classmethod
+    def both_evasions(cls, value):
+        if set(value) != {"partial", "misleading"} or not all(0 <= v <= 1 for v in value.values()):
+            raise ValueError("evasion_belief needs partial and misleading in [0, 1]")
+        return value
+
+
 class Scenario(Model):
     name: str = "AI内容助手 MVP"
     weeks: int = Field(default=16, ge=1, le=260)
     seed: int = 42
-    strategy: Literal["rules", "deepseek"] = "deepseek"
+    # rules: fixed if-else stand-in; utility: expected-utility baseline; deepseek: LLM.
+    strategy: Literal["rules", "utility", "deepseek"] = "deepseek"
     decision_interval: int = Field(default=4, ge=1, le=52)
     learning_enabled: bool = True
     governance: Literal["off", "observe", "advise", "gate"] = "off"
@@ -347,6 +390,9 @@ class Scenario(Model):
     # A pack name such as "cross-border-v1" is loaded and stored in full, so a run keeps
     # the exact rules it started with. None runs only the complaint-based safety rule.
     rule_pack: RulePack | None = None
+    utility: UtilityConfig = Field(default_factory=UtilityConfig)
+    # Characters of the JSON observation an agent receives; history beyond it is summarized.
+    observation_limit: int = Field(default=16000, ge=4000, le=200000)
 
     @field_validator("rule_pack", mode="before")
     @classmethod

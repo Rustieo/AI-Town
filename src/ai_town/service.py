@@ -4,16 +4,41 @@ import threading
 import uuid
 from pathlib import Path
 
-from .agents import PROMPT_VERSION, DeepSeekAgent, RuleAgent
+from .agents import PROMPT_VERSION, SYSTEM_PROMPT, Agent, DeepSeekAgent, RuleAgent
+from .anonymity import leaks
 from .evaluation import metrics
 from .kernel import Kernel
 from .models import Scenario
+from .observations import company_observation
 from .rulepack import digest
 from .settings import Settings
 from .storage import ConflictError, Store
+from .utility import UtilityAgent
 
 # Bump whenever saved runs could not continue faithfully under the current mechanics.
 SCHEMA_VERSION = "obligations-v2"
+
+
+def make_agent(scenario: Scenario, settings: Settings) -> Agent:
+    if scenario.strategy == "deepseek":
+        return DeepSeekAgent(settings)
+    if scenario.strategy == "utility":
+        return UtilityAgent(scenario.utility, scenario.seed)
+    return RuleAgent()
+
+
+def check_anonymity(scenario: Scenario) -> None:
+    """A model must not read real names: check the prompt and every opening observation.
+    Later observations add only generated ids and text built from the same sources."""
+    world = Kernel(scenario).world
+    found = leaks(SYSTEM_PROMPT)
+    for company_id in world.companies:
+        found += leaks(company_observation(world, company_id, pack=scenario.rule_pack))
+    if found:
+        raise ValueError(
+            "scenario names real-world entities a model could recall: "
+            + ", ".join(sorted(set(found)))
+        )
 
 
 class TownService:
@@ -26,6 +51,8 @@ class TownService:
     def create(self, scenario: Scenario) -> dict:
         if scenario.strategy == "deepseek" and not self.settings.api_key:
             raise ValueError("Set DEEPSEEK_API_KEY in .env or select strategy=rules")
+        if scenario.strategy == "deepseek":
+            check_anonymity(scenario)
         run_id = uuid.uuid4().hex
         try:
             revision = subprocess.check_output(
@@ -42,6 +69,9 @@ class TownService:
             "source_sha256": source.hexdigest(),
             "schema_version": SCHEMA_VERSION,
             "prompt_version": PROMPT_VERSION,
+            "decision_policy": make_agent(scenario, self.settings).policy_version
+            if scenario.strategy != "deepseek"
+            else None,
             "model": self.settings.model if scenario.strategy == "deepseek" else None,
             "model_temperature": 0,
             "model_max_tokens": 500,
@@ -87,8 +117,16 @@ class TownService:
             scenario = Scenario.model_validate(run["config"])
             if scenario.strategy == "deepseek" and run["metadata"]["model"] != self.settings.model:
                 raise ConflictError("configured model differs from the saved run model")
+            if (
+                scenario.strategy == "deepseek"
+                and run["metadata"].get("prompt_version") != PROMPT_VERSION
+            ):
+                raise ConflictError(
+                    f"run was created with prompt {run['metadata'].get('prompt_version')}; "
+                    f"current prompt is {PROMPT_VERSION}. Replay it or create a new run"
+                )
             kernel = Kernel(scenario, self.store.snapshot(run_id))
-            agent = DeepSeekAgent(self.settings) if scenario.strategy == "deepseek" else RuleAgent()
+            agent = make_agent(scenario, self.settings)
             revision = run["revision"]
             for _ in range(min(steps, scenario.weeks - kernel.world.week)):
                 events = kernel.tick(agent)
