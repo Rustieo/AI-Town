@@ -1,5 +1,6 @@
 import asyncio
 import json
+import mimetypes
 from pathlib import Path
 
 from fastapi import FastAPI, Query, Request
@@ -13,6 +14,10 @@ from .observations import company_observation
 from .service import TownService
 from .settings import Settings
 from .storage import ConflictError
+
+# Windows 注册表可能把 .js 映射为 text/plain，浏览器会拒绝加载 ES 模块。
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/javascript", ".mjs")
 
 
 class StepRequest(Model):
