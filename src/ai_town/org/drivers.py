@@ -7,11 +7,10 @@ what the view shows the role.
 
 import json
 from dataclasses import dataclass
-from typing import Protocol
 
 import httpx
-from pydantic import ValidationError
 
+from ..llm import REQUEST_VERSION, Guard, complete
 from ..models import Proposal, RoleConfig
 from ..settings import Settings
 from .protocols import (
@@ -38,16 +37,6 @@ from .protocols import (
 
 LOWER = {"full": "partial", "partial": "misleading", "misleading": "misleading"}
 OPERATING = {"released", "pilot"}
-
-
-class BudgetExceeded(Exception):
-    """The run would exceed its model budget: it stops and is marked invalid."""
-
-
-class Guard(Protocol):
-    def before_model_call(self) -> None: ...
-
-    def after_model_call(self, prompt_tokens: int, completion_tokens: int) -> None: ...
 
 
 @dataclass
@@ -567,63 +556,27 @@ class ModelRoleDriver:
         if not self.settings.api_key:
             raise ValueError("DEEPSEEK_API_KEY is required for model-driven roles")
         model = role.model or self.settings.model
-        schema = SCHEMAS[protocol]
         preamble = SCRIBE_SYSTEM_PROMPT if protocol == "scribe" else ROLE_SYSTEM_PROMPT
-        system = preamble + "\n" + PROTOCOL_PROMPTS[protocol]
         content = json.dumps(view, ensure_ascii=False)
-        attempts = []
-        with httpx.Client(timeout=self.settings.timeout, transport=self.transport) as client:
-            for _ in range(2):
-                guard.before_model_call()
-                attempt = {}
-                try:
-                    response = client.post(
-                        self.settings.base_url.rstrip("/") + "/chat/completions",
-                        headers={"Authorization": f"Bearer {self.settings.api_key}"},
-                        json={
-                            "model": model,
-                            "temperature": 0,
-                            "max_tokens": 700,
-                            "response_format": {"type": "json_object"},
-                            "messages": [
-                                {"role": "system", "content": system},
-                                {"role": "user", "content": content},
-                            ],
-                        },
-                    )
-                    attempt["http_status"] = response.status_code
-                    payload = response.json() if response.content else {}
-                    usage = payload.get("usage") or {}
-                    guard.after_model_call(
-                        int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
-                    )
-                    response.raise_for_status()
-                    attempt["response"] = payload
-                    raw = payload["choices"][0]["message"]["content"]
-                    output = schema.model_validate_json(raw)
-                    if isinstance(output, Utterance):
-                        output.tags = None
-                    attempts.append(attempt)
-                    return RoleOutput(output, self.audit(model, attempts, False, content))
-                except (
-                    httpx.HTTPError,
-                    ValidationError,
-                    ValueError,
-                    KeyError,
-                    IndexError,
-                    TypeError,
-                ) as error:
-                    # Never log headers, the key or an arbitrary upstream error body.
-                    attempt["error_type"] = type(error).__name__
-                    attempts.append(attempt)
-                    if attempt.get("http_status") in {400, 401, 402, 403, 404}:
-                        break
-        return RoleOutput(None, self.audit(model, attempts, True, content))
+        output, attempts = complete(
+            self.settings,
+            model,
+            preamble + "\n" + PROTOCOL_PROMPTS[protocol],
+            content,
+            SCHEMAS[protocol],
+            guard,
+            self.transport,
+        )
+        if isinstance(output, Utterance):
+            output.tags = None
+        return RoleOutput(output, self.audit(model, attempts, output is None, content))
 
     def audit(self, model: str, attempts: list, failed: bool, content: str) -> dict:
         return {
             "provider": self.provider,
             "model": model,
+            "model_request": REQUEST_VERSION,
+            "thinking": self.settings.thinking or "provider_default",
             "protocol_version": PROTOCOL_VERSION,
             "view_chars": len(content),
             "attempts": attempts,

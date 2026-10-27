@@ -1,0 +1,222 @@
+"""The shared DeepSeek client: provider-default sampling, retries, usage, budget, replay."""
+
+import json
+import sqlite3
+
+import httpx
+import pytest
+
+from ai_town.agents import DeepSeekAgent
+from ai_town.llm import REQUEST_VERSION, BudgetExceeded, Tally, complete
+from ai_town.models import Proposal, RoleBudget, Scenario
+from ai_town.replay import replay
+from ai_town.service import TownService
+from ai_town.settings import Settings
+from ai_town.storage import ConflictError
+
+WAIT = {"action": "wait", "target_id": None, "reason": "等待"}
+
+
+def answer(content=WAIT, finish="stop", usage=None, model="deepseek-flash"):
+    return httpx.Response(
+        200,
+        json={
+            "model": model,
+            "system_fingerprint": "fp-1",
+            "choices": [
+                {
+                    "message": {
+                        "content": content if isinstance(content, str) else json.dumps(content),
+                        "reasoning_content": "……",
+                    },
+                    "finish_reason": finish,
+                }
+            ],
+            "usage": usage
+            or {
+                "prompt_tokens": 1000,
+                "completion_tokens": 300,
+                "prompt_cache_hit_tokens": 800,
+                "prompt_cache_miss_tokens": 200,
+                "completion_tokens_details": {"reasoning_tokens": 250},
+            },
+        },
+    )
+
+
+def settings(**changes):
+    return Settings(api_key="test", backoff=0, **changes)
+
+
+def sequence(*responses):
+    """A transport answering with each response in turn; exceptions are raised."""
+    sent = []
+    pending = list(responses)
+
+    def handle(request):
+        sent.append(json.loads(request.content))
+        item = pending.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    return httpx.MockTransport(handle), sent
+
+
+def test_requests_leave_sampling_and_thinking_to_the_provider():
+    transport, sent = sequence(answer(), answer())
+    output, _ = complete(settings(), "m", "system", "{}", Proposal, None, transport)
+    assert output.action == "wait"
+    body = sent[0]
+    assert body["response_format"] == {"type": "json_object"}
+    for key in ("temperature", "top_p", "max_tokens", "thinking", "reasoning_effort"):
+        assert key not in body
+    complete(settings(max_tokens=4000), "m", "system", "{}", Proposal, None, transport)
+    assert sent[1]["max_tokens"] == 4000
+
+
+def test_thinking_is_switched_only_when_configured(monkeypatch):
+    transport, sent = sequence(answer())
+    decision = DeepSeekAgent(settings(thinking="disabled"), transport).decide({})
+    assert sent[0]["thinking"] == {"type": "disabled"}
+    assert decision.audit["thinking"] == "disabled"
+    monkeypatch.setenv("DEEPSEEK_THINKING", "off")
+    with pytest.raises(ValueError, match="DEEPSEEK_THINKING"):
+        Settings.from_env()
+
+
+def test_transport_failures_back_off_without_using_up_output_attempts():
+    transport, sent = sequence(
+        httpx.Response(429, headers={"retry-after": "0"}),
+        httpx.Response(503, text="<html>busy</html>"),
+        httpx.ConnectTimeout("slow"),
+        answer(finish="insufficient_system_resource"),
+        answer(),
+    )
+    output, attempts = complete(settings(), "m", "s", "{}", Proposal, None, transport)
+    assert output is not None and len(sent) == 5
+    assert [a.get("error_type") for a in attempts[:4]] == [
+        "HTTPStatusError",
+        "HTTPStatusError",
+        "ConnectTimeout",
+        "RemoteProtocolError",
+    ]
+    assert all("retry_after_s" in a for a in attempts[:4])
+
+    transport, sent = sequence(*[httpx.Response(503)] * 3)
+    output, attempts = complete(settings(retries=2), "m", "s", "{}", Proposal, None, transport)
+    assert output is None and len(attempts) == 3
+
+
+def test_truncated_empty_and_invalid_outputs_get_one_more_attempt():
+    transport, _ = sequence(answer(finish="length"), answer(""))
+    output, attempts = complete(settings(), "m", "s", "{}", Proposal, None, transport)
+    assert output is None
+    assert [a["error_type"] for a in attempts] == ["truncated", "empty_content"]
+
+    transport, _ = sequence(answer("not json"), answer())
+    output, attempts = complete(settings(), "m", "s", "{}", Proposal, None, transport)
+    assert output is not None and attempts[0]["error_type"] == "ValidationError"
+
+    transport, sent = sequence(httpx.Response(402), answer())
+    output, attempts = complete(settings(), "m", "s", "{}", Proposal, None, transport)
+    assert output is None and len(sent) == 1
+
+
+def test_usage_records_cache_reasoning_and_the_served_model():
+    tally = Tally()
+    transport, _ = sequence(answer())
+    _, attempts = complete(settings(), "m", "s", "{}", Proposal, tally, transport)
+    usage = attempts[0]["usage"]
+    assert usage["served_model"] == "deepseek-flash"
+    assert usage["system_fingerprint"] == "fp-1"
+    assert attempts[0]["finish_reason"] == "stop" and "latency_s" in attempts[0]
+    assert tally.calls == 1
+    assert tally.usage == {
+        "prompt_tokens": 1000,
+        "completion_tokens": 300,
+        "cache_hit_tokens": 800,
+        "cache_miss_tokens": 200,
+        "reasoning_tokens": 250,
+    }
+    with pytest.raises(BudgetExceeded):
+        DeepSeekAgent(settings(), transport, Tally(max_calls=0)).decide({})
+
+
+def deepseek_run(tmp_path, transport, **scenario):
+    service = TownService(
+        Settings(api_key="test", backoff=0, database=str(tmp_path / "town.sqlite3")), transport
+    )
+    run = service.create(Scenario(strategy="deepseek", decision_interval=1, **scenario))
+    return service, run
+
+
+def test_the_single_agent_counts_against_the_run_budget(tmp_path):
+    transport = httpx.MockTransport(lambda request: answer())
+    service, run = deepseek_run(tmp_path, transport, weeks=10, role_budget=RoleBudget(max_calls=6))
+    meta = run["metadata"]
+    assert meta["model_request"] == REQUEST_VERSION
+    assert meta["model_temperature"] == meta["model_thinking"] == "provider_default"
+    result = service.advance(run["id"], 2)
+    usage = result["metrics"]["model_usage"]
+    # Three companies decide every week.
+    assert usage["calls"] == 6 and usage["reasoning_tokens"] == 1500
+    assert usage["cache_hit_rate"] == 0.8
+    assert usage["served_models"] == {"deepseek-flash": 6}
+    with pytest.raises(ConflictError, match="invalid"):
+        service.advance(run["id"], 1)
+    assert service.store.get(run["id"])["status"] == "invalid"
+
+
+def test_a_run_with_other_request_settings_does_not_resume(tmp_path):
+    service, run = deepseek_run(tmp_path, httpx.MockTransport(lambda request: answer()))
+    with sqlite3.connect(service.store.path) as db:
+        metadata = {**run["metadata"], "model_request": "temperature-0"}
+        db.execute("UPDATE runs SET metadata=? WHERE id=?", (json.dumps(metadata), run["id"]))
+    with pytest.raises(ConflictError, match="model requests"):
+        service.advance(run["id"], 1)
+
+    service, run = deepseek_run(tmp_path / "other", httpx.MockTransport(lambda r: answer()))
+    assert run["metadata"]["model_thinking"] == "provider_default"
+    service.settings = Settings(
+        api_key="test", backoff=0, thinking="disabled", database=service.settings.database
+    )
+    with pytest.raises(ConflictError, match="model_thinking"):
+        service.advance(run["id"], 1)
+
+
+def test_replay_scores_saved_observations_without_touching_the_run(tmp_path):
+    service = TownService(Settings(database=str(tmp_path / "town.sqlite3")))
+    run = service.create(
+        Scenario(strategy="rules", weeks=12, decision_interval=1, rule_pack="cross-border-v1")
+    )
+    service.advance(run["id"], 12)
+    export = service.export(run["id"])
+
+    def first_offered(request):
+        observation = json.loads(json.loads(request.content)["messages"][1]["content"])
+        # Prefer an action with an option: the replay must key and compare options.
+        offered = observation["available_actions"]
+        action = next((a for a in offered if a.get("option")), offered[0])
+        keys = ("action", "target_id", "option")
+        return answer({**{k: action.get(k) for k in keys}, "reason": "R-46 照抄第一项"})
+
+    report = replay(
+        export, settings(), repeats=2, limit=4, transport=httpx.MockTransport(first_offered)
+    )
+    summary = report["summary"]
+    assert summary["decisions"] == 4 and summary["requests"] == 8
+    assert summary["legal_rate"] == 1.0 and summary["technical_failure_rate"] == 0
+    assert summary["mean_distinct_choices"] == 1
+    assert summary["cache_hit_rate"] == 0.8 and summary["stopped"] is None
+    assert report["settings"]["model_request"] == REQUEST_VERSION
+
+    stopped = replay(
+        export,
+        settings(),
+        repeats=2,
+        limit=4,
+        max_calls=3,
+        transport=httpx.MockTransport(first_offered),
+    )["summary"]
+    assert stopped["decisions"] == 1 and "budget" in stopped["stopped"]

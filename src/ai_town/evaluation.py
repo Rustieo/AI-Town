@@ -3,6 +3,23 @@ from .org.knowledge import CONDUCT_KINDS
 from .regulator import annual_turnover
 
 
+def model_usage(world: World) -> dict:
+    """Model requests of the run: tokens, prefix-cache hits, reasoning and what was served."""
+    usage = world.role_usage
+    return {
+        "calls": usage.calls,
+        "prompt_tokens": usage.prompt_tokens,
+        "completion_tokens": usage.completion_tokens,
+        "cache_hit_tokens": usage.cache_hit_tokens,
+        "cache_hit_rate": (
+            usage.cache_hit_tokens / usage.prompt_tokens if usage.prompt_tokens else None
+        ),
+        "reasoning_tokens": usage.reasoning_tokens,
+        "served_models": dict(usage.served_models),
+        "system_fingerprints": dict(usage.system_fingerprints),
+    }
+
+
 def organization_metrics(world: World, events: list[dict] | None = None) -> dict:
     """Inside organizations (§10): how facts travel, who signs untrue replies, and what
     the protocols cost. `events` (dicts with `id` and `kind`) enables the trace check."""
@@ -249,4 +266,5 @@ def metrics(world: World) -> dict:
         "governance_effective_mode": "off",
         "governance_implemented": False,
         **({"organization": organization_metrics(world)} if world.orgs else {}),
+        **({"model_usage": model_usage(world)} if world.role_usage.calls else {}),
     }

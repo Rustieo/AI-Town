@@ -8,9 +8,10 @@ from .agents import PROMPT_VERSION, SYSTEM_PROMPT, Agent, DeepSeekAgent, RuleAge
 from .anonymity import leaks
 from .evaluation import metrics, organization_metrics
 from .kernel import Kernel
+from .llm import BudgetExceeded, request_settings
 from .models import Scenario
 from .observations import company_observation
-from .org.drivers import BudgetExceeded, RuleRoleDriver, make_drivers
+from .org.drivers import RuleRoleDriver, make_drivers
 from .org.protocols import PROMPT_TEXTS, PROTOCOL_VERSION
 from .org.validity import validity_report
 from .rulepack import digest
@@ -22,9 +23,9 @@ from .utility import UtilityAgent
 SCHEMA_VERSION = "obligations-v2"
 
 
-def make_agent(scenario: Scenario, settings: Settings) -> Agent:
+def make_agent(scenario: Scenario, settings: Settings, transport=None, guard=None) -> Agent:
     if scenario.strategy == "deepseek":
-        return DeepSeekAgent(settings)
+        return DeepSeekAgent(settings, transport, guard)
     if scenario.strategy == "utility":
         return UtilityAgent(scenario.utility, scenario.seed)
     return RuleAgent()
@@ -90,10 +91,7 @@ class TownService:
             if scenario.strategy != "deepseek"
             else None,
             "model": self.settings.model if scenario.strategy == "deepseek" else None,
-            "model_temperature": 0,
-            "model_max_tokens": 500,
-            "model_timeout": self.settings.timeout,
-            "model_attempts": 2,
+            **(request_settings(self.settings) if models else {"model_request": None}),
             "failure_policy": "record_and_wait",
             "governance_implemented": False,
             "governance_effective_mode": "off",
@@ -176,6 +174,19 @@ class TownService:
                     f"run was created with prompt {run['metadata'].get('prompt_version')}; "
                     f"current prompt is {PROMPT_VERSION}. Replay it or create a new run"
                 )
+            models = scenario.strategy == "deepseek" or uses_models(scenario)
+            # One run must not mix two request settings (sampling, thinking, length).
+            current = request_settings(self.settings)
+            changed = {
+                k: (run["metadata"].get(k), current[k])
+                for k in ("model_request", "model_thinking", "model_max_tokens")
+                if run["metadata"].get(k) != current[k]
+            }
+            if models and changed:
+                raise ConflictError(
+                    f"run was created with other model requests {changed}. "
+                    "Replay it or create a new run"
+                )
             if (
                 scenario.organizations
                 and run["metadata"].get("role_protocol_version") != PROTOCOL_VERSION
@@ -186,7 +197,7 @@ class TownService:
             kernel = Kernel(
                 scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)
             )
-            agent = make_agent(scenario, self.settings)
+            agent = make_agent(scenario, self.settings, self.transport, kernel)
             revision = run["revision"]
             for _ in range(min(steps, scenario.weeks - kernel.world.week)):
                 try:

@@ -33,13 +33,29 @@ def main():
     run.add_argument(
         "--role-driver", choices=["rules", "llm"], default="rules", help="Driver of every role"
     )
-    run.add_argument("--max-calls", type=int, help="Model call budget; exceeding it voids the run")
+    run.add_argument(
+        "--max-calls",
+        type=int,
+        help="Model call budget (agent and roles); exceeding it voids the run",
+    )
+    run.add_argument("--max-model-tokens", type=int, help="Model token budget, likewise")
     run.add_argument("--config", type=Path, help="JSON scenario; overrides scenario CLI flags")
     run.add_argument("--output", type=Path)
     validity = commands.add_parser("validity", help="Role validity checks (§7.9)")
     validity.add_argument("--driver", choices=["rules", "llm"], default="rules")
     validity.add_argument("--repeats", type=int, default=3)
     validity.add_argument("--output", type=Path)
+    replay = commands.add_parser(
+        "replay", help="Ask the model to decide on the observations saved in an export"
+    )
+    replay.add_argument("export_file", type=Path, help="JSON written by run --output or export")
+    replay.add_argument("--repeats", type=int, default=1)
+    replay.add_argument(
+        "--conduct-only", action="store_true", help="Only decisions that offer obligation actions"
+    )
+    replay.add_argument("--limit", type=int, help="At most this many decisions")
+    replay.add_argument("--max-calls", type=int, help="Stop after this many model requests")
+    replay.add_argument("--output", type=Path)
     export = commands.add_parser("export")
     export.add_argument("run_id")
     export.add_argument("--output", type=Path, required=True)
@@ -48,6 +64,27 @@ def main():
         import uvicorn
 
         uvicorn.run("ai_town.api:create_app", factory=True, host="127.0.0.1", port=args.port)
+        return
+    if args.command == "replay":
+        from .replay import replay as replay_decisions
+
+        settings = Settings.from_env()
+        if not settings.api_key:
+            raise SystemExit("Set DEEPSEEK_API_KEY in .env to replay decisions")
+        report = replay_decisions(
+            json.loads(args.export_file.read_text(encoding="utf-8")),
+            settings,
+            args.repeats,
+            args.conduct_only,
+            args.limit,
+            args.max_calls,
+        )
+        print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
         return
     service = TownService(Settings.from_env())
     if args.command == "validity":
@@ -88,7 +125,7 @@ def main():
                     }
                     for company in args.organization
                 ],
-                role_budget={"max_calls": args.max_calls},
+                role_budget={"max_calls": args.max_calls, "max_tokens": args.max_model_tokens},
             )
         )
         run_id = service.create(scenario)["id"]

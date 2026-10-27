@@ -8,6 +8,7 @@ import pytest
 from ai_town.agents import Decision, RuleAgent
 from ai_town.evaluation import metrics, organization_metrics, trace
 from ai_town.kernel import Kernel
+from ai_town.llm import BudgetExceeded
 from ai_town.memory import role_record, role_retrieve
 from ai_town.models import (
     OrganizationConfig,
@@ -21,7 +22,7 @@ from ai_town.models import (
     default_roles,
 )
 from ai_town.observations import company_observation
-from ai_town.org.drivers import BudgetExceeded, ModelRoleDriver, make_drivers
+from ai_town.org.drivers import ModelRoleDriver, make_drivers
 from ai_town.org.roles import requirement
 from ai_town.org.validity import validity_report
 from ai_town.rulepack import load_pack

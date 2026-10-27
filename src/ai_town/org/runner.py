@@ -10,6 +10,7 @@ inboxes next week; within a meeting, a talk or the inquiry protocol, outputs are
 import json
 import re
 
+from ..llm import BudgetExceeded
 from ..memory import role_record, role_retrieve
 from ..models import (
     ROLE_ORDER,
@@ -25,7 +26,6 @@ from ..models import (
 )
 from ..observations import company_observation
 from ..workflows import action_cost, busy, product_line
-from .drivers import BudgetExceeded
 from .knowledge import KnowledgeOperations, known_facts
 from .roles import ROLE_RANK, requirement, role_view
 
@@ -60,9 +60,19 @@ class OrganizationOperations(KnowledgeOperations):
             )
         usage.calls += 1
 
-    def after_model_call(self, prompt_tokens: int, completion_tokens: int) -> None:
-        self.world.role_usage.prompt_tokens += prompt_tokens
-        self.world.role_usage.completion_tokens += completion_tokens
+    def after_model_call(self, usage: dict) -> None:
+        total = self.world.role_usage
+        total.prompt_tokens += usage["prompt_tokens"]
+        total.completion_tokens += usage["completion_tokens"]
+        total.cache_hit_tokens += usage["cache_hit_tokens"]
+        total.reasoning_tokens += usage["reasoning_tokens"]
+        # An alias such as deepseek-chat can be pointed at a new model mid-run.
+        for key, counts in (
+            (usage["served_model"], total.served_models),
+            (usage["system_fingerprint"], total.system_fingerprints),
+        ):
+            if key:
+                counts[key] = counts.get(key, 0) + 1
 
     # Messages, memories and calls ------------------------------------------------
 

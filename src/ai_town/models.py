@@ -490,8 +490,8 @@ class OrganizationConfig(Model):
 
 
 class RoleBudget(Model):
-    """Model calls a run may make. A run that would exceed it stops and is marked invalid;
-    it is never downgraded to a cheaper driver (§7.10)."""
+    """Model calls a run may make, by roles and by the single company agent. A run that
+    would exceed it stops and is marked invalid; it is never downgraded (§7.10)."""
 
     max_calls: int | None = Field(default=None, ge=0)
     max_tokens: int | None = Field(default=None, ge=0)
@@ -972,11 +972,19 @@ class OrgState(Model):
 
 
 class RoleUsage(Model):
-    """Protocol outputs and model calls of the run; the budget is checked against this."""
+    """Protocol outputs and model calls of the run, the single company agent's included;
+    the budget is checked against this."""
 
     calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    # Parts of the above: prompt tokens served from the provider's prefix cache, and
+    # completion tokens spent reasoning.
+    cache_hit_tokens: int = 0
+    reasoning_tokens: int = 0
+    # Model names and fingerprints the provider reported, with response counts.
+    served_models: dict[str, int] = Field(default_factory=dict)
+    system_fingerprints: dict[str, int] = Field(default_factory=dict)
     protocol_outputs: int = 0
     protocol_failures: int = 0
     by_protocol: dict[str, int] = Field(default_factory=dict)

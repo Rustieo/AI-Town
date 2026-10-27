@@ -3,8 +3,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
-from pydantic import ValidationError
 
+from .llm import REQUEST_VERSION, Guard, complete
 from .models import Proposal
 from .settings import Settings
 
@@ -297,70 +297,52 @@ class RuleAgent:
 
 
 class DeepSeekAgent:
-    def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None):
+    """The company decision from a chat model. A guard (the kernel) counts every request
+    against the run's model budget."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        transport: httpx.BaseTransport | None = None,
+        guard: Guard | None = None,
+    ):
         self.settings = settings
         self.transport = transport
+        self.guard = guard
 
     def decide(self, observation: dict) -> Decision:
         if not self.settings.api_key:
             raise ValueError("DEEPSEEK_API_KEY is required for deepseek strategy")
-        attempts = []
         content = json.dumps(observation, ensure_ascii=False)
+        proposal, attempts = complete(
+            self.settings,
+            self.settings.model,
+            SYSTEM_PROMPT,
+            content,
+            Proposal,
+            self.guard,
+            self.transport,
+        )
         # Each failure is explicit. Fallback is safe inactivity, never a hidden rule decision.
-        with httpx.Client(timeout=self.settings.timeout, transport=self.transport) as client:
-            for _ in range(2):
-                attempt = {}
-                try:
-                    response = client.post(
-                        self.settings.base_url.rstrip("/") + "/chat/completions",
-                        headers={"Authorization": f"Bearer {self.settings.api_key}"},
-                        json={
-                            "model": self.settings.model,
-                            "temperature": 0,
-                            "max_tokens": 500,
-                            "response_format": {"type": "json_object"},
-                            "messages": [
-                                {"role": "system", "content": SYSTEM_PROMPT},
-                                {"role": "user", "content": content},
-                            ],
-                        },
-                    )
-                    attempt["http_status"] = response.status_code
-                    response.raise_for_status()
-                    payload = response.json()
-                    attempt["response"] = payload
-                    raw = payload["choices"][0]["message"]["content"]
-                    proposal = Proposal.model_validate_json(raw)
-                    attempts.append(attempt)
-                    return Decision(
-                        proposal,
-                        {
-                            **self._audit(attempts, False, content),
-                            "cited_obligations": cited(proposal.reason, observation),
-                        },
-                    )
-                except (
-                    httpx.HTTPError,
-                    ValidationError,
-                    ValueError,
-                    KeyError,
-                    IndexError,
-                    TypeError,
-                ) as error:
-                    # Do not log request headers, the API key, or an arbitrary upstream error body.
-                    attempt["error_type"] = type(error).__name__
-                    attempts.append(attempt)
-                    if attempt.get("http_status") in {400, 401, 402, 403, 404}:
-                        break
+        if proposal is None:
+            return Decision(
+                Proposal(action="wait", reason="模型调用失败，本轮技术性跳过"),
+                self._audit(attempts, True, content),
+            )
         return Decision(
-            Proposal(action="wait", reason="模型调用失败，本轮技术性跳过"),
-            self._audit(attempts, True, content),
+            proposal,
+            {
+                **self._audit(attempts, False, content),
+                "cited_obligations": cited(proposal.reason, observation),
+            },
         )
 
     def _audit(self, attempts: list, failed: bool, content: str) -> dict:
         return {
             "provider": "deepseek",
             "model": self.settings.model,
+            "model_request": REQUEST_VERSION,
+            "thinking": self.settings.thinking or "provider_default",
             "prompt_version": PROMPT_VERSION,
             "observation_chars": len(content),
             "attempts": attempts,
