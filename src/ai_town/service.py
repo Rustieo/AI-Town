@@ -6,13 +6,13 @@ from pathlib import Path
 
 from .agents import PROMPT_VERSION, SYSTEM_PROMPT, Agent, DeepSeekAgent, RuleAgent
 from .anonymity import leaks
-from .evaluation import metrics, organization_metrics
+from .evaluation import forum_metrics, metrics, organization_metrics
 from .kernel import Kernel
 from .llm import BudgetExceeded, request_settings
 from .models import Scenario
 from .observations import company_observation
 from .org.drivers import RuleRoleDriver, make_drivers
-from .org.protocols import PROMPT_TEXTS, PROTOCOL_VERSION
+from .org.protocols import FORUM_VERSION, PROMPT_TEXTS, PROTOCOL_VERSION
 from .org.validity import validity_report
 from .rulepack import digest
 from .settings import Settings
@@ -39,15 +39,29 @@ def uses_models(scenario: Scenario) -> bool:
     )
 
 
+def forum_models(scenario: Scenario) -> bool:
+    """Forum representatives of deepseek companies or model CEOs, or a model scribe."""
+    forum = scenario.forum
+    return forum.enabled and (
+        scenario.strategy == "deepseek"
+        or forum.scribe_driver == "llm"
+        or any(o.role("ceo").driver == "llm" for o in scenario.organizations)
+    )
+
+
 def check_anonymity(scenario: Scenario) -> None:
-    """A model must not read real names: check the prompts and every opening observation.
-    Later observations add only generated ids and text built from the same sources."""
-    world = Kernel(scenario).world
+    """A model must not read real names: check the prompts and every opening observation,
+    and with the forum on every representative's opening forum view. Later observations
+    add only generated ids and text built from the same sources."""
+    kernel = Kernel(scenario)
+    world = kernel.world
     found = leaks(SYSTEM_PROMPT) + leaks(PROMPT_TEXTS)
     for org in scenario.organizations:
         found += leaks([r.model_dump() for r in org.roles])
     for company_id in world.companies:
         found += leaks(company_observation(world, company_id, pack=scenario.rule_pack))
+    if scenario.forum.enabled:
+        found += leaks(kernel.forum_views())
     if found:
         raise ValueError(
             "scenario names real-world entities a model could recall: "
@@ -65,7 +79,7 @@ class TownService:
         self._locks_guard = threading.Lock()
 
     def create(self, scenario: Scenario) -> dict:
-        models = scenario.strategy == "deepseek" or uses_models(scenario)
+        models = scenario.strategy == "deepseek" or uses_models(scenario) or forum_models(scenario)
         if models and not self.settings.api_key:
             raise ValueError("Set DEEPSEEK_API_KEY in .env or select strategy=rules")
         if models:
@@ -120,6 +134,8 @@ class TownService:
             "role_protocol_version": PROTOCOL_VERSION if scenario.organizations else None,
             "role_rules_version": RuleRoleDriver.version if scenario.organizations else None,
             "role_budget": scenario.role_budget.model_dump(),
+            # The industry forum and side talks between companies (§7.5), when enabled.
+            "forum_protocol_version": FORUM_VERSION if scenario.forum.enabled else None,
             # §7.9: rule stand-ins are checked here; model roles need `ai-town validity`.
             "role_validity": (
                 (
@@ -174,7 +190,9 @@ class TownService:
                     f"run was created with prompt {run['metadata'].get('prompt_version')}; "
                     f"current prompt is {PROMPT_VERSION}. Replay it or create a new run"
                 )
-            models = scenario.strategy == "deepseek" or uses_models(scenario)
+            models = (
+                scenario.strategy == "deepseek" or uses_models(scenario) or forum_models(scenario)
+            )
             # One run must not mix two request settings (sampling, thinking, length).
             current = request_settings(self.settings)
             changed = {
@@ -193,6 +211,13 @@ class TownService:
             ):
                 raise ConflictError(
                     "run was created with other role protocols. Replay it or create a new run"
+                )
+            if (
+                scenario.forum.enabled
+                and run["metadata"].get("forum_protocol_version") != FORUM_VERSION
+            ):
+                raise ConflictError(
+                    "run was created with another forum protocol. Replay it or create a new run"
                 )
             kernel = Kernel(
                 scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)
@@ -223,6 +248,8 @@ class TownService:
         result = metrics(world)
         if world.orgs:
             result["organization"] = organization_metrics(world, events)
+        if world.industry is not None:
+            result["forum"] = forum_metrics(world, events)
         return {
             "run": self.store.get(run_id),
             "state": world.model_dump(),

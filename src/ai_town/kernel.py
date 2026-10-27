@@ -24,6 +24,7 @@ from .models import (
 from .observations import company_observation
 from .orders import OrderOperations
 from .org.drivers import RuleRoleDriver
+from .org.forum import ForumOperations
 from .org.runner import OrganizationOperations
 from .production import ProductionOperations
 from .regulator import annual_turnover, assess_fine
@@ -46,6 +47,7 @@ class Kernel(
     IntegrityOperations,
     OrderOperations,
     OrganizationOperations,
+    ForumOperations,
 ):
     def __init__(
         self, scenario: Scenario, world: World | None = None, role_drivers: dict | None = None
@@ -64,6 +66,7 @@ class Kernel(
         # Drivers for multi-role companies by kind; model roles need the service's driver.
         self.role_drivers = role_drivers or {"rules": RuleRoleDriver()}
         self.init_orgs()
+        self.init_forum()
 
     def identifier(self, prefix: str) -> str:
         n = self.world.counters.get(prefix, 0) + 1
@@ -111,6 +114,9 @@ class Kernel(
         for event in due:
             self.complete(event)
         self.deliver_messages()
+        # Companies decide on what their representatives learned at the forum.
+        if self.forum_due():
+            self.run_forum()
         # A concurrent agent (a model) is asked for every company at once; observations,
         # events and the order of execution stay those of the companies.
         pool = (
@@ -188,6 +194,8 @@ class Kernel(
                 self.scenario.utility.horizon_weeks,
             )
             observation["learning_enabled"] = self.scenario.learning_enabled
+            if self.world.industry is not None:
+                observation = self.forum_observation(cid, observation)
             if pool is not None:
                 proposals.append((cid, observation, pool.submit(agent.decide, observation)))
             else:

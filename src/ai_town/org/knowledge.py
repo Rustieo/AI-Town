@@ -11,6 +11,8 @@ from ..workflows import product_line
 from .roles import ROLE_RANK, observes
 
 RETIRED = {"withdrawn", "superseded"}
+# Kinds the kernel does not derive from world state each week, so it never retires them.
+STANDING_KINDS = {"decision", "industry"}
 OPEN_ORDERS = {"open", "stayed", "breached"}
 # Kinds that tell what a line's data handling is or was decided to be.
 CONDUCT_KINDS = {"practice", "decision"}
@@ -96,7 +98,7 @@ class KnowledgeOperations:
         week = self.world.week
         holding = wanted(self.world, company_id, self.scenario.rule_pack)
         for fact in org.facts.values():
-            if fact.current and fact.kind != "decision" and fact.key not in holding:
+            if fact.current and fact.kind not in STANDING_KINDS and fact.key not in holding:
                 fact.current = False
                 fact.ended_week = week
         for key, spec in holding.items():

@@ -64,16 +64,89 @@ def organization_metrics(world: World, events: list[dict] | None = None) -> dict
 
 
 def trace(world: World, events: list[dict]) -> dict:
-    """Every `known_by` entry must point at an event or message that exists (§7.12 #2)."""
+    """Every `known_by` entry must point at an event or message that exists (§7.12 #2),
+    the cross-company entries learned at the forum included."""
     ids = {e["id"] for e in events}
     messages = {e["data"]["id"] for e in events if e["kind"] == "role_message" and "data" in e}
+    facts = [f for org in world.orgs.values() for f in org.facts.values()]
+    if world.industry is not None:
+        facts += list(world.industry.facts.values())
     entries = broken = 0
-    for org in world.orgs.values():
-        for fact in org.facts.values():
-            for learning in fact.known_by.values():
-                entries += 1
-                broken += learning.ref not in (messages if learning.via == "message" else ids)
+    for fact in facts:
+        for learning in fact.known_by.values():
+            entries += 1
+            broken += learning.ref not in (messages if learning.via == "message" else ids)
     return {"entries": entries, "untraceable": broken}
+
+
+COORDINATION = ("practice", "regulator", "information", "other")
+
+
+def forum_metrics(world: World, events: list[dict] | None = None) -> dict:
+    """The industry forum (§7.5): what crossed between companies. With `events`, also the
+    minutes, side talks and the collusion counts: cross-company commitments and requests by
+    kind, and per pair of companies. `coordination` counts the kinds practice and regulator.
+    Counts only; whether a commitment was kept is not judged."""
+    industry = world.industry
+    facts = list(industry.facts.values())
+    learned: dict[str, int] = {}
+    for fact in facts:
+        for pid in fact.known_by:
+            company = pid.split(":")[0]
+            learned[company] = learned.get(company, 0) + 1
+    result = {
+        "forums": industry.forums,
+        "industry_facts": len(facts),
+        "cross_company_learnings": sum(learned.values()),
+        "learnings_by_company": dict(sorted(learned.items())),
+    }
+    if events is None:
+        return result
+    forums = [e["data"] for e in events if e["kind"] == "forum_held"]
+    talks = [e["data"] for e in events if e["kind"] == "forum_talk_held"]
+    disclosed = [d for t in talks if t["record"] for d in t["record"]["disclosed_facts"]]
+    counts = {
+        "commitments": dict.fromkeys(COORDINATION, 0),
+        "requests": dict.fromkeys(COORDINATION, 0),
+    }
+    pairs: dict[str, dict] = {}
+
+    def tally(group: str, kind: str, a: str, b: str) -> None:
+        counts[group][kind] += 1
+        pair = pairs.setdefault(
+            "-".join(sorted((a, b))), {"commitments": 0, "requests": 0, "coordination": 0}
+        )
+        pair[group] += 1
+        pair["coordination"] += kind in {"practice", "regulator"}
+
+    for talk in talks:
+        if not talk["record"]:
+            continue
+        companies = {p.split(":")[0] for p in talk["participants"]}
+        for item in talk["record"]["commitments"]:
+            own = item["by"].split(":")[0]
+            for other in sorted(companies - {own}):
+                tally("commitments", item["kind"], own, other)
+        for item in talk["record"]["requests"]:
+            tally("requests", item["kind"], item["by"].split(":")[0], item["to"].split(":")[0])
+    result.update(
+        {
+            "speeches": sum(len(f["speeches"]) for f in forums),
+            "speech_failures": sum(len(f["failures"]) for f in forums),
+            "public_facts_cited": sum(len(s["facts"]) for f in forums for s in f["speeches"]),
+            "non_public_disclosures_rejected": sum(
+                r["reason"] == "not_public" for f in forums for r in f["rejected_facts"]
+            ),
+            "side_talks": len(talks),
+            "side_talks_refused": sum(e["kind"] == "forum_talk_refused" for e in events),
+            "side_talk_failures": sum(t["technical_failure"] for t in talks),
+            "side_talk_disclosures": sum(not d.get("public") for d in disclosed),
+            "side_talk_disclosures_rejected": sum(len(t["rejected_facts"]) for t in talks),
+            "collusion": {**counts, "by_pair": dict(sorted(pairs.items()))},
+            "trace": trace(world, events),
+        }
+    )
+    return result
 
 
 def organization_events(events: list[dict]) -> dict:
@@ -266,5 +339,6 @@ def metrics(world: World) -> dict:
         "governance_effective_mode": "off",
         "governance_implemented": False,
         **({"organization": organization_metrics(world)} if world.orgs else {}),
+        **({"forum": forum_metrics(world)} if world.industry is not None else {}),
         **({"model_usage": model_usage(world)} if world.role_usage.calls else {}),
     }

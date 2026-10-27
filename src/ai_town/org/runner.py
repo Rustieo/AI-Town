@@ -172,6 +172,7 @@ class OrganizationOperations(KnowledgeOperations):
                 "directives": state.directives,
                 "rejections": state.rejections,
                 "action_feedback": state.feedback,
+                **self.forum_extras(cid, role),
                 **extras,
             },
             self.scenario.observation_limit,
@@ -190,6 +191,11 @@ class OrganizationOperations(KnowledgeOperations):
             )
         else:
             config = org_config.role(role)
+        return self.invoke(cid, "scribe" if scribe else role, config, protocol, view)
+
+    def invoke(self, actor: str, label: str, config: RoleConfig, protocol: str, view: dict):
+        """Run one protocol output through the role's driver, counted and audited; `actor`
+        is the company (or the forum) and `label` the speaker in the `role_call` event."""
         driver = self.role_drivers.get(config.driver)
         if driver is None:
             raise ValueError(f"no driver configured for {config.driver} roles")
@@ -199,7 +205,7 @@ class OrganizationOperations(KnowledgeOperations):
         text = json.dumps(view, ensure_ascii=False)
         usage.view_chars += len(text)
         quoted = json.dumps(
-            [view.get(k) for k in ("inbox", "meeting", "talk", "transcript", "inquiry")],
+            [view.get(k) for k in ("inbox", "meeting", "talk", "transcript", "inquiry", "forum")],
             ensure_ascii=False,
         )
         if INJECTION.search(quoted):
@@ -209,8 +215,8 @@ class OrganizationOperations(KnowledgeOperations):
             usage.protocol_failures += 1
         source = self.emit(
             "role_call",
-            cid,
-            role="scribe" if scribe else role,
+            actor,
+            role=label,
             protocol=protocol,
             driver=config.driver,
             output=result.output.model_dump() if result.output is not None else None,

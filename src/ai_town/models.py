@@ -489,6 +489,24 @@ class OrganizationConfig(Model):
         return next(r for r in self.roles if r.id == role_id)
 
 
+class ForumConfig(Model):
+    """The industry forum (§7.5): every active company sends one representative every
+    `interval_weeks`; the minutes are public and may cite only public facts. Representatives
+    may talk off the record during the forum, the only talk allowed between companies."""
+
+    enabled: bool = False
+    interval_weeks: int = Field(default=13, ge=1, le=52)
+    # Speeches per representative before the side talks.
+    speech_rounds: int = Field(default=1, ge=1, le=3)
+    side_talk: bool = True
+    # Side talks a representative may start per forum, and the size of each talk.
+    side_talk_initiations: int = Field(default=1, ge=0, le=3)
+    side_talk_max_participants: int = Field(default=3, ge=2, le=3)
+    side_talk_max_turns: int = Field(default=6, ge=1, le=20)
+    # The neutral scribe of side talks; the same in every group.
+    scribe_driver: Literal["rules", "llm"] = "rules"
+
+
 class RoleBudget(Model):
     """Model calls a run may make, by roles and by the single company agent. A run that
     would exceed it stops and is marked invalid; it is never downgraded (§7.10)."""
@@ -527,6 +545,7 @@ class Scenario(Model):
     # Companies run by roles (M5); the others keep the single-agent strategy above.
     organizations: list[OrganizationConfig] = Field(default_factory=list)
     role_budget: RoleBudget = Field(default_factory=RoleBudget)
+    forum: ForumConfig = Field(default_factory=ForumConfig)
 
     @field_validator("rule_pack", mode="before")
     @classmethod
@@ -544,6 +563,13 @@ class Scenario(Model):
         orgs = [o.company_id for o in self.organizations]
         if len(set(orgs)) != len(orgs) or not set(orgs) <= {c.id for c in self.companies}:
             raise ValueError("organizations must name distinct configured companies")
+        # Organizations send their CEO; single-agent companies a delegate of their strategy.
+        forum = self.forum
+        models = self.strategy == "deepseek" or any(
+            o.role("ceo").driver == "llm" for o in self.organizations
+        )
+        if forum.enabled and forum.side_talk and models and forum.scribe_driver != "llm":
+            raise ValueError("side talks with model representatives need forum.scribe_driver llm")
         return self
 
     def organization(self, company_id: str) -> OrganizationConfig | None:
@@ -878,7 +904,7 @@ class Learning(Model):
     """How and when a role came to know a fact; `ref` is an event or message id."""
 
     week: int
-    via: Literal["observation", "message", "meeting", "talk", "signature"]
+    via: Literal["observation", "message", "meeting", "talk", "signature", "forum_talk"]
     ref: str
 
 
@@ -887,7 +913,8 @@ class KeyFact(Model):
 
     id: str
     key: str
-    kind: Literal["practice", "control", "decision", "test_signal", "inquiry", "order"]
+    # `industry`: a fact of another company, learned in a forum side talk.
+    kind: Literal["practice", "control", "decision", "test_signal", "inquiry", "order", "industry"]
     text: str
     week: int
     # Whether the fact still holds; roles who learned it are not told when it stops.
@@ -971,6 +998,36 @@ class OrgState(Model):
     inquiries_seen: dict[str, int] = Field(default_factory=dict)
 
 
+class IndustryFact(Model):
+    """A company's fact that crossed to another company in a forum side talk (§7.4).
+    `known_by` holds forum participants ("B:agent", "A:ceo") outside the owner company,
+    each with the talk it came from; the owner's own knowledge stays in its registry."""
+
+    id: str
+    # Owner company and the fact's key there; one industry fact per key.
+    key: str
+    owner: str
+    kind: str
+    text: str
+    week: int
+    # The owner organization's fact id, when the owner is run by roles.
+    source: str | None = None
+    data: dict[str, str | int | float] = Field(default_factory=dict)
+    known_by: dict[str, Learning] = Field(default_factory=dict)
+
+
+class IndustryState(Model):
+    """Forums held, their public minutes and the side talks; recent windows only, the full
+    records are events in the append-only log."""
+
+    forums: int = 0
+    facts: dict[str, IndustryFact] = Field(default_factory=dict)
+    # Public minutes: forum id, week, attendees, speeches with their cited public facts.
+    minutes: list[dict] = Field(default_factory=list)
+    # Side talks with transcript and scribe record; shown only to their participants.
+    talks: list[dict] = Field(default_factory=list)
+
+
 class RoleUsage(Model):
     """Protocol outputs and model calls of the run, the single company agent's included;
     the budget is checked against this."""
@@ -1024,6 +1081,8 @@ class World(Model):
     # Organizations run by roles: their facts, inboxes and memories are private to them.
     orgs: dict[str, OrgState] = Field(default_factory=dict)
     role_usage: RoleUsage = Field(default_factory=RoleUsage)
+    # The industry forum, only when the scenario enables it.
+    industry: IndustryState | None = None
 
 
 class Event(Model):

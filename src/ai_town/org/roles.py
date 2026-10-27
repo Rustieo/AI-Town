@@ -90,7 +90,15 @@ def authority(org: OrganizationConfig, role: str, pack: RulePack | None) -> dict
 
 
 # After the company history, the oldest known facts go; inbox and open matters stay.
-ROLE_TRIMS = (*TRIMS, ("known_facts", 15))
+# Forum history (present only when the forum is on) is cut first and last.
+ROLE_TRIMS = (
+    ("forum_talks", 1),
+    ("forum_minutes", 1),
+    *TRIMS,
+    ("known_facts", 15),
+    ("forum_talks", 0),
+    ("forum_minutes", 0),
+)
 
 # Parts of the company observation each role sees (§7.4).
 SCOPES = {

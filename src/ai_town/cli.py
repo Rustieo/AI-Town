@@ -34,6 +34,11 @@ def main():
         "--role-driver", choices=["rules", "llm"], default="rules", help="Driver of every role"
     )
     run.add_argument(
+        "--forum",
+        action="store_true",
+        help="Hold the industry forum every 13 weeks, with side talks between companies",
+    )
+    run.add_argument(
         "--max-calls",
         type=int,
         help="Model call budget (agent and roles); exceeding it voids the run",
@@ -133,6 +138,15 @@ def main():
                     for company in args.organization
                 ],
                 role_budget={"max_calls": args.max_calls, "max_tokens": args.max_model_tokens},
+                # Model representatives need the model scribe for their side talks.
+                forum={
+                    "enabled": True,
+                    "scribe_driver": "llm"
+                    if args.strategy == "deepseek" or args.role_driver == "llm"
+                    else "rules",
+                }
+                if args.forum
+                else {},
             )
         )
         run_id = service.create(scenario)["id"]

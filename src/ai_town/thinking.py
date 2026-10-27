@@ -12,7 +12,8 @@ shows, so a company cannot think harder about what it does not know:
 - a sanction under a rulebook obligation was published recently, by any company;
 - a periodic strategy review (every REVIEW_WEEKS, for companies with a rulebook);
 - for roles, the protocols that commit the company: answers to the regulator, decisions
-  and overrides.
+  and overrides. Forum speeches and side talks between companies commit nothing and are
+  not among them; they think only when one of the situations above shows in the view.
 
 Everything else is answered without thinking. The policy is fixed for a run and recorded
 in its metadata as THINKING_POLICY; every call's audit records the mode it was sent with
