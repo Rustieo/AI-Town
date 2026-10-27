@@ -11,6 +11,9 @@ from .models import Scenario
 from .settings import Settings
 from .storage import ConflictError, Store
 
+# Bump whenever saved runs could not continue faithfully under the current mechanics.
+SCHEMA_VERSION = "mvp-v2-market"
+
 
 class TownService:
     def __init__(self, settings: Settings):
@@ -36,7 +39,7 @@ class TownService:
         metadata = {
             "code_revision": revision,
             "source_sha256": source.hexdigest(),
-            "schema_version": "mvp-v1",
+            "schema_version": SCHEMA_VERSION,
             "prompt_version": PROMPT_VERSION,
             "model": self.settings.model if scenario.strategy == "deepseek" else None,
             "model_temperature": 0,
@@ -63,6 +66,13 @@ class TownService:
             run = self.store.get(run_id)
             if run["status"] == "paused":
                 raise ConflictError("run is paused; resume it first")
+            saved_schema = run["metadata"].get("schema_version")
+            if saved_schema != SCHEMA_VERSION:
+                # Replay stays available; continuing would mix two sets of mechanics.
+                raise ConflictError(
+                    f"run was created with schema {saved_schema}; current schema is "
+                    f"{SCHEMA_VERSION}. Replay it or create a new run"
+                )
             scenario = Scenario.model_validate(run["config"])
             if scenario.strategy == "deepseek" and run["metadata"]["model"] != self.settings.model:
                 raise ConflictError("configured model differs from the saved run model")

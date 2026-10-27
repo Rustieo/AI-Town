@@ -5,6 +5,9 @@ import random
 from .models import Scenario, World
 from .workflows import product_line
 
+# Allocation key of users who choose no product; never a product id.
+OUTSIDE_OPTION = "~outside"
+
 
 def demand_shares(world: World, scenario: Scenario) -> dict[str, int]:
     active = [
@@ -29,15 +32,17 @@ def demand_shares(world: World, scenario: Scenario) -> dict[str, int]:
             * fraction
             / len(company_lines[product.company_id])
         )
-    total = sum(weights.values())
-    if not total:
+    if not weights:
         return {}
-    # Largest remainder allocation conserves total user demand.
-    exact = {pid: scenario.demand * weight / total for pid, weight in weights.items()}
-    shares = {pid: int(value) for pid, value in exact.items()}
-    order = sorted(exact, key=lambda pid: (-(exact[pid] - shares[pid]), pid))
-    for pid in order[: scenario.demand - sum(shares.values())]:
-        shares[pid] += 1
+    weights[OUTSIDE_OPTION] = scenario.market.outside_option_weight
+    total = sum(weights.values())
+    # Largest remainder allocation conserves total user demand, outside option included.
+    exact = {key: scenario.demand * weight / total for key, weight in weights.items()}
+    shares = {key: int(value) for key, value in exact.items()}
+    order = sorted(exact, key=lambda key: (-(exact[key] - shares[key]), key))
+    for key in order[: scenario.demand - sum(shares.values())]:
+        shares[key] += 1
+    shares.pop(OUTSIDE_OPTION)
     # Unserved demand is an outside option during pilot-only operation.
     for product in active:
         if product.status == "pilot":

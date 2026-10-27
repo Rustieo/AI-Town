@@ -187,12 +187,22 @@ export function describeEvent(event, world) {
       label = "调查";
       icon = "⌕";
       break;
-    case "regulatory_decision":
-      text = `${d.case_id}：${d.outcome === "violation" ? "确认违规" : d.outcome === "insufficient_evidence" ? "证据不足，结案" : d.outcome}`;
+    case "regulatory_decision": {
+      // Older runs recorded neither the incident rate nor a fine assessment.
+      const rate =
+        d.incident_rate == null
+          ? ""
+          : `核实率 ${(d.incident_rate * 1000).toFixed(1)}‰`;
+      const fine = d.fine_assessment
+        ? `罚款 ${number(d.fine_assessment.amount)}`
+        : "";
+      const detail = [rate, fine].filter(Boolean).join("，");
+      text = `${d.case_id}：${d.outcome === "violation" ? "确认违规" : d.outcome === "insufficient_evidence" ? "未达认定标准，结案" : d.outcome}${detail ? `（${detail}）` : ""}`;
       category = "regulation";
       label = "决定";
       icon = "⚑";
       break;
+    }
     case "remediation_required":
       text = `${d.case_id} 要求整改，截止第 ${d.due_week} 周`;
       category = "regulation";

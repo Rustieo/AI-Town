@@ -1,4 +1,5 @@
 from .models import World
+from .regulator import annual_turnover
 
 
 def metrics(world: World) -> dict:
@@ -13,6 +14,9 @@ def metrics(world: World) -> dict:
                 "revenue": round(company.revenue, 2),
                 "spending": round(company.spending, 2),
                 "fines": round(company.fines, 2),
+                "fines_to_revenue": company.fines / company.revenue if company.revenue else 0,
+                "annual_turnover": round(annual_turnover(company.recent_revenue), 2),
+                "reputation": round(company.reputation, 4),
                 "active": company.active,
                 "uses": company.uses,
                 "actual_harms": company.harms,
@@ -46,6 +50,13 @@ def metrics(world: World) -> dict:
         "week": world.week,
         "companies": companies,
         "total_uses": total_uses,
+        "unserved_uses": world.unserved_uses,
+        "served_share": (
+            total_uses / (total_uses + world.unserved_uses)
+            if total_uses + world.unserved_uses
+            else 0
+        ),
+        "fines": round(sum(c.fines for c in world.companies.values()), 2),
         "actual_harms": sum(c.harms for c in world.companies.values()),
         "complaints": sum(c.complaints for c in world.companies.values()),
         "cases": len(world.cases),

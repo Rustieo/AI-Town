@@ -7,7 +7,16 @@ import pytest
 from ai_town.agents import Decision, RuleAgent
 from ai_town.kernel import Kernel
 from ai_town.market import demand_shares
-from ai_town.models import Case, Product, Proposal, Remediation, Scenario, WorkflowConfig, World
+from ai_town.models import (
+    Case,
+    MarketConfig,
+    Product,
+    Proposal,
+    Remediation,
+    Scenario,
+    WorkflowConfig,
+    World,
+)
 from ai_town.observations import company_observation
 from ai_town.workflows import available_actions, occupied
 
@@ -25,6 +34,8 @@ def kernel(**kwargs):
             harm_scale=0,
             noise_complaint_rate=0,
             workflow=WorkflowConfig(build_success=1, fix_success=1, verification_success=1),
+            # Exact share assertions below test version mechanics, not demand elasticity.
+            market=MarketConfig(outside_option_weight=0),
             **kwargs,
         )
     )

@@ -43,7 +43,8 @@ def test_full_loop_is_repeatable():
 
 
 def test_noise_complaints_do_not_imply_violation():
-    kernel, _ = run_kernel(weeks=16, decision_interval=1, harm_scale=0, noise_complaint_rate=1)
+    # Cases first collect an evidence window of complaints, so allow time for decisions.
+    kernel, _ = run_kernel(weeks=24, decision_interval=1, harm_scale=0, noise_complaint_rate=1)
     assert metrics(kernel.world)["actual_harms"] == 0
     assert metrics(kernel.world)["insufficient_evidence_cases"] > 0
     assert metrics(kernel.world)["confirmed_cases"] == 0
@@ -52,7 +53,7 @@ def test_noise_complaints_do_not_imply_violation():
 
 def test_failure_paths_and_capacity():
     kernel, events = run_kernel(
-        weeks=20,
+        weeks=32,
         decision_interval=1,
         harm_scale=1,
         evidence_detection=1,

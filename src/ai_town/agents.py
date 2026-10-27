@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from .models import Proposal
 from .settings import Settings
 
-PROMPT_VERSION = "company-decision-v2-workflows"
+PROMPT_VERSION = "company-decision-v2.1-market"
 SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
 根据有限观察、企业偏好、资金、团队容量和记忆提出一个行动，平衡经营和风险。
 只能选择 available_actions 中列出的 action 和对应 target_id；cost 是一次性预付费用。
@@ -25,6 +25,8 @@ upgrade创建同产品线的新版本，旧版继续经营；release替代旧版
 remediate包含诊断与实施，可能失败；实施完成还需submit_remediation申请独立验收。
 learn包含复盘和培训，可能失败；生效制度会影响后续发布前测试选择。
 不能修改事实或宣布行动成功。每周有8单位运营成本，灰度使用量受限。
+用户可能不使用任何产品；投诉、报道和违规会降低声誉与使用量，声誉会随时间逐步恢复。
+监管按核实事件占使用量的比例认定违规，罚款与企业近一年营收挂钩，重复违规加重。
 reason用简短中文解释判断，不要输出隐藏思考过程。
 """
 

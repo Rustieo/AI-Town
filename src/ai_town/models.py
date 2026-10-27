@@ -57,10 +57,35 @@ class Regulation(Model):
     effective_week: Literal[0] = 0
     investigation_capacity: int = Field(default=2, ge=1, le=100)
     investigation_delay: int = Field(default=2, ge=1)
+    # Weeks of complaints a case collects, opening week included, before it can be investigated.
+    # Short windows opened by a complaint overstate the rate and favour detecting large firms.
+    evidence_window: int = Field(default=8, ge=1, le=52)
     evidence_cost: float = Field(default=5, ge=0)
+    # A violation needs enough verified incidents, enough exposure and a high enough rate,
+    # so a larger user base alone does not make the same conduct a violation.
     confirmed_incident_threshold: int = Field(default=2, ge=1)
+    min_exposure: int = Field(default=100, ge=0)
+    violation_rate_threshold: float = Field(default=0.0025, ge=0, le=1)
+    # "fixed" keeps the legacy flat amount in `fine`; "turnover" scales with annual revenue.
+    fine_model: Literal["turnover", "fixed"] = "turnover"
     fine: float = Field(default=60, ge=0)
+    fine_cap_pct: float = Field(default=0.04, ge=0, le=10)
+    fine_cap_fixed: float = Field(default=20, ge=0)
+    fine_severity: Literal["low", "medium", "high"] = "high"
+    recidivism_step: float = Field(default=0.1, ge=0)
+    recidivism_max: float = Field(default=1.5, ge=1)
+    violation_reputation_hit: float = Field(default=0.1, ge=0, le=1)
     remediation_deadline: int = Field(default=4, ge=1)
+
+
+class MarketConfig(Model):
+    """Synthetic demand assumptions; reputation recovers unless new shocks arrive."""
+
+    # Weight of not using any product; scandals push users out of the market entirely.
+    outside_option_weight: float = Field(default=0.2, ge=0)
+    reputation_recovery: float = Field(default=0.02, ge=0, le=1)
+    complaint_reputation_hit: float = Field(default=0.005, ge=0, le=1)
+    media_reputation_hit: float = Field(default=0.02, ge=0, le=1)
 
 
 class WorkflowConfig(Model):
@@ -84,6 +109,7 @@ class Scenario(Model):
     companies: list[CompanyConfig] = Field(default_factory=default_companies, min_length=1)
     regulation: Regulation = Field(default_factory=Regulation)
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
+    market: MarketConfig = Field(default_factory=MarketConfig)
     demand: int = Field(default=300, ge=1, le=100000)
     harm_scale: float = Field(default=0.08, ge=0, le=1)
     perception_rate: float = Field(default=0.7, ge=0, le=1)
@@ -152,6 +178,8 @@ class Company(Model):
     complaints: int = 0
     policy_version: int = 0
     memories: list[Memory] = Field(default_factory=list)
+    # Weekly revenue, newest last, at most 52 weeks: the turnover basis for fines.
+    recent_revenue: list[float] = Field(default_factory=list)
 
 
 class Product(Model):
@@ -201,6 +229,9 @@ class Case(Model):
     outcome: str | None = None
     rule_version: str
     jurisdiction: str
+    # Uses of the product while the case collected evidence: the denominator of the rate test.
+    exposure: int = 0
+    fine_assessment: dict | None = None
 
 
 class Remediation(Model):
@@ -284,6 +315,8 @@ class World(Model):
     public_reports: list[dict] = Field(default_factory=list)
     counters: dict[str, int] = Field(default_factory=dict)
     regulator_spending: float = 0
+    # Demand that chose the outside option instead of any product.
+    unserved_uses: int = 0
 
 
 class Event(Model):

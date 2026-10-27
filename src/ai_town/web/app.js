@@ -536,7 +536,7 @@ function renderInspector() {
         .reverse()
         .map(
           (item) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(item.id)}</strong><span>${STATUS[item.status]}</span></div><small>${item.outcome === "violation" ? "确认违规" : item.outcome === "insufficient_evidence" ? "证据不足" : "尚无决定"} · W${item.opened_week} 立案</small>${tasks
+            `<div class="detail-record"><div class="record-head"><strong>${esc(item.id)}</strong><span>${STATUS[item.status]}</span></div><small>${item.outcome === "violation" ? "确认违规" : item.outcome === "insufficient_evidence" ? "未达认定标准" : "尚无决定"}${item.fine_assessment ? ` · 罚款 ${number(item.fine_assessment.amount)}` : ""} · W${item.opened_week} 立案</small>${tasks
               .filter((t) => t.case_id === item.id)
               .map(
                 (t) =>
@@ -565,18 +565,18 @@ function renderInstitution() {
   let content = "";
   if (kind === "regulator")
     content =
-      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规。</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
+      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规：核实事件占使用量的比例达到标准才认定违规，罚款与企业近一年营收挂钩。</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
       Object.values(w.cases)
         .slice()
         .reverse()
         .map(
           (c) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.outcome === "violation" ? "确认违规" : c.outcome === "insufficient_evidence" ? "证据不足" : "等待调查结果"}</small></div>`,
+            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.outcome === "violation" ? "确认违规" : c.outcome === "insufficient_evidence" ? "未达认定标准" : "等待调查结果"}${c.fine_assessment ? ` · 罚款 ${number(c.fine_assessment.amount)}` : ""}</small></div>`,
         )
         .join("");
   if (kind === "market")
     content =
-      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div></div>` +
+      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉；也有居民选择不使用任何产品，投诉和丑闻会让更多人离开。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div><div><span>累计未使用需求</span><strong>${number(w.unserved_uses ?? 0)}</strong></div></div>` +
       w.public_reports
         .slice(-20)
         .reverse()

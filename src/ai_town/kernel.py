@@ -20,8 +20,12 @@ from .models import (
 )
 from .observations import company_observation
 from .production import ProductionOperations
+from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
 from .workflows import COSTS, PACKAGES, TERMINAL_TASKS, busy, validate
+
+# Public reports and memories are read by agents in Chinese.
+OUTCOME_LABELS = {"violation": "确认违规", "insufficient_evidence": "未达认定标准"}
 
 
 class Kernel(ProductionOperations):
@@ -236,7 +240,15 @@ class Kernel(ProductionOperations):
 
     def settle_market(self) -> None:
         s = self.scenario
-        for pid, uses in demand_shares(self.world, s).items():
+        for company in self.world.companies.values():
+            if company.active:
+                # Trust recovers between shocks; this week's shocks apply afterwards.
+                company.reputation += s.market.reputation_recovery * (1 - company.reputation)
+        weekly_revenue = dict.fromkeys(self.world.companies, 0.0)
+        shares = demand_shares(self.world, s)
+        if shares:
+            self.world.unserved_uses += s.demand - sum(shares.values())
+        for pid, uses in shares.items():
             product = self.world.products[pid]
             cid = product.company_id
             company = self.world.companies[cid]
@@ -245,13 +257,26 @@ class Kernel(ProductionOperations):
             complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
             noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
             revenue = uses * 0.4
+            weekly_revenue[cid] += revenue
             company.uses += uses
             company.harms += harms
             company.perceived_harms += perceived
             company.complaints += complaints + noise
             company.revenue += revenue
             company.cash += revenue
-            company.reputation = max(0.1, company.reputation - (complaints + noise) * 0.005)
+            company.reputation = max(
+                0.1, company.reputation - (complaints + noise) * s.market.complaint_reputation_hit
+            )
+            open_case = next(
+                (
+                    c
+                    for c in self.world.cases.values()
+                    if c.product_id == pid and c.status in {"screening", "investigating"}
+                ),
+                None,
+            )
+            if open_case:
+                open_case.exposure += uses
             self.emit(
                 "market_settled",
                 cid,
@@ -288,14 +313,6 @@ class Kernel(ProductionOperations):
                     source,
                     f"产品{pid}收到{complaints + noise}起投诉，尚未查实",
                 )
-                open_case = next(
-                    (
-                        c
-                        for c in self.world.cases.values()
-                        if c.product_id == pid and c.status in {"screening", "investigating"}
-                    ),
-                    None,
-                )
                 if open_case:
                     open_case.evidence_ids.append(eid)
                 else:
@@ -308,6 +325,7 @@ class Kernel(ProductionOperations):
                         opened_week=self.world.week,
                         rule_version=s.regulation.version,
                         jurisdiction=s.regulation.jurisdiction,
+                        exposure=uses,
                     )
                     self.emit("case_opened", "regulator", case_id=case_id, evidence_ids=[eid])
                 # Minimal media/research surface: reports expose complaints, not latent facts.
@@ -321,13 +339,26 @@ class Kernel(ProductionOperations):
                     }
                     self.world.public_reports.append(report)
                     self.emit("public_report", "media", report=report)
+                    company.reputation = max(
+                        0.1, company.reputation - s.market.media_reputation_hit
+                    )
+        for cid, company in self.world.companies.items():
+            if company.active:
+                company.recent_revenue = [*company.recent_revenue, weekly_revenue[cid]][-52:]
 
     def start_investigations(self) -> None:
         rules = self.scenario.regulation
         active = sum(c.status == "investigating" for c in self.world.cases.values())
         capacity = max(0, rules.investigation_capacity - active)
+        # A case collects complaints for a fixed window first, so small and large products
+        # are judged on comparable periods rather than on how fast complaints arrive.
         backlog = sorted(
-            (c for c in self.world.cases.values() if c.status == "screening"),
+            (
+                c
+                for c in self.world.cases.values()
+                if c.status == "screening"
+                and self.world.week - c.opened_week + 1 >= rules.evidence_window
+            ),
             key=lambda c: (c.opened_week, c.id),
         )
         for case in backlog[:capacity]:
@@ -355,16 +386,33 @@ class Kernel(ProductionOperations):
                     self.world.incident_facts[eid],
                     self.scenario.evidence_detection,
                 )
+            rules = self.scenario.regulation
             decision = regulatory_decision(
-                [self.world.evidence[eid] for eid in case.evidence_ids], self.scenario.regulation
+                [self.world.evidence[eid] for eid in case.evidence_ids], case.exposure, rules
             )
             case.outcome = decision["outcome"]
             case.decision_week = self.world.week
             case.status = "closed"
             company = self.world.companies[case.company_id]
             if case.outcome == "violation":
-                self.charge(case.company_id, self.scenario.regulation.fine, fine=True)
-                company.reputation = max(0.1, company.reputation - 0.1)
+                turnovers = {
+                    cid: annual_turnover(c.recent_revenue)
+                    for cid, c in self.world.companies.items()
+                }
+                total = sum(turnovers.values())
+                prior = sum(
+                    c.company_id == case.company_id and c.outcome == "violation" and c.id != case.id
+                    for c in self.world.cases.values()
+                )
+                case.fine_assessment = assess_fine(
+                    rules,
+                    turnovers[case.company_id],
+                    turnovers[case.company_id] / total if total else 0.0,
+                    decision["incident_rate"],
+                    prior,
+                )
+                self.charge(case.company_id, case.fine_assessment["amount"], fine=True)
+                company.reputation = max(0.1, company.reputation - rules.violation_reputation_hit)
                 if company.active:
                     case.status = "supervision"
                     rid = self.identifier("remediation")
@@ -387,15 +435,19 @@ class Kernel(ProductionOperations):
                 "regulator",
                 case_id=case.id,
                 company_id=case.company_id,
+                fine_assessment=case.fine_assessment,
                 **decision,
             )
-            record(company, self.world.week, source, f"案件{case.id}决定: {case.outcome}")
+            outcome = OUTCOME_LABELS.get(case.outcome, case.outcome)
+            if case.fine_assessment:
+                outcome += f"，罚款{case.fine_assessment['amount']:.0f}"
+            record(company, self.world.week, source, f"案件{case.id}决定：{outcome}")
             self.world.public_reports.append(
                 {
                     "week": self.world.week,
                     "source": source,
                     "company_id": case.company_id,
-                    "text": f"公开案件{case.id}: {case.outcome}",
+                    "text": f"公开案件{case.id}：{outcome}",
                 }
             )
         elif event.kind == "remediation_complete":
