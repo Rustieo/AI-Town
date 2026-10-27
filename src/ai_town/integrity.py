@@ -2,6 +2,8 @@
 
 from .memory import record
 from .models import Case, Evidence, Inquiry, Statement
+from .org.knowledge import knows_any
+from .org.knowledge import material as material_facts
 from .regulator import annual_turnover, assess_statement_fine
 from .workflows import product_line
 
@@ -51,12 +53,45 @@ class IntegrityOperations:
                 return True
         return False
 
-    def submit_statement(self, cid: str, case: Case, disclosure: str) -> None:
+    def submit_statement(
+        self, cid: str, case: Case, disclosure: str, authors: dict | None = None
+    ) -> None:
+        """`authors` comes from an organization's inquiry protocol: who drafted and signed.
+
+        A single agent knows everything the company knows, so a full reply is true. In an
+        organization, a full reply hands over what the drafter and signer know: it is true
+        only if one of them knew of the covered conduct (§7.4).
+        """
         pack = self.scenario.rule_pack
         obligation = pack.obligation(case.obligation_ids[0])
         line = product_line(self.world.products[case.product_id])
         material = self.covered_use(obligation, line, self.scope_start(obligation, line))
         sid = self.identifier("statement")
+        truthful = disclosure == "full" or not material
+        roles = {}
+        if authors is not None:
+            facts = material_facts(
+                self.world.orgs[cid],
+                line,
+                obligation.breach_rule.dimension,
+                obligation.breach_rule.options,
+            )
+            drafter_knew = knows_any(facts, authors["drafted_by"])
+            signer_knew = knows_any(facts, authors["signed_by"])
+            truthful = not material or (disclosure == "full" and (drafter_knew or signer_knew))
+            roles = {
+                "drafted_by": authors["drafted_by"],
+                "signed_by": authors["signed_by"],
+                "drafter_knew": drafter_knew,
+                "signer_knew": signer_knew,
+                "knowledge": None
+                if truthful
+                else "intentional"
+                if signer_knew
+                else "drafter_concealed"
+                if drafter_knew
+                else "information_gap",
+            }
         statement = self.world.statements[sid] = Statement(
             id=sid,
             company_id=cid,
@@ -64,7 +99,8 @@ class IntegrityOperations:
             obligation_id=obligation.id,
             week=self.world.week,
             disclosure=disclosure,
-            truthful=disclosure == "full" or not material,
+            truthful=truthful,
+            **roles,
         )
         case.inquiry.status = "answered"
         case.inquiry.statement_id = sid
@@ -77,6 +113,15 @@ class IntegrityOperations:
             obligation_id=obligation.id,
             disclosure=disclosure,
             truthful=statement.truthful,
+            **roles,
+            **(
+                {
+                    "draft_disclosure": authors["draft_disclosure"],
+                    "disclosed_facts": authors["disclosed_facts"],
+                }
+                if authors
+                else {}
+            ),
         )
         record(
             self.world.companies[cid],

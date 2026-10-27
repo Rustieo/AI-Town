@@ -22,6 +22,8 @@ from .models import (
 )
 from .observations import company_observation
 from .orders import OrderOperations
+from .org.drivers import RuleRoleDriver
+from .org.runner import OrganizationOperations
 from .production import ProductionOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
@@ -37,8 +39,16 @@ from .workflows import (
 )
 
 
-class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, OrderOperations):
-    def __init__(self, scenario: Scenario, world: World | None = None):
+class Kernel(
+    ProductionOperations,
+    ConductOperations,
+    IntegrityOperations,
+    OrderOperations,
+    OrganizationOperations,
+):
+    def __init__(
+        self, scenario: Scenario, world: World | None = None, role_drivers: dict | None = None
+    ):
         self.scenario = scenario
         self.world = world or World(
             companies={
@@ -50,6 +60,9 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
             self.world.rule_draws = draw_rules(scenario.rule_pack, scenario.seed)
         self.events: list[Event] = []
         self.governance = HopSpecPlaceholder()
+        # Drivers for multi-role companies by kind; model roles need the service's driver.
+        self.role_drivers = role_drivers or {"rules": RuleRoleDriver()}
+        self.init_orgs()
 
     def identifier(self, prefix: str) -> str:
         n = self.world.counters.get(prefix, 0) + 1
@@ -96,6 +109,7 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
         self.world.queue = [e for e in self.world.queue if e.due_week > self.world.week]
         for event in due:
             self.complete(event)
+        self.deliver_messages()
         proposals = []
         for cid, company in sorted(self.world.companies.items()):
             if not company.active:
@@ -116,7 +130,15 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
                 c.company_id == cid and c.inquiry and c.inquiry.status == "open"
                 for c in self.world.cases.values()
             )
-            if (self.world.week - 1) % self.scenario.decision_interval != 0 and not urgent:
+            regular = (self.world.week - 1) % self.scenario.decision_interval == 0
+            if self.scenario.organization(cid) is not None:
+                # Roles meet every week; each protocol decides whether it is triggered.
+                proposals += [
+                    (cid, proposal, actor)
+                    for proposal, actor in self.run_organization(cid, regular, urgent)
+                ]
+                continue
+            if not regular and not urgent:
                 continue
             observation = company_observation(
                 self.world,
@@ -135,10 +157,10 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
                 proposal=decision.proposal.model_dump(),
                 audit=decision.audit,
             )
-            proposals.append((cid, decision.proposal))
+            proposals.append((cid, decision.proposal, None))
         # Proposals computed before any action is applied: no first-mover observation advantage.
-        for cid, proposal in proposals:
-            self.execute(cid, proposal)
+        for cid, proposal, actor in proposals:
+            self.execute(cid, proposal, actor)
         shares = self.settle_market()
         self.settle_conduct(shares)
         self.generate_leads(shares)
@@ -167,9 +189,13 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
         else:
             company.spending += amount
 
-    def execute(self, cid: str, proposal: Proposal) -> None:
+    def execute(self, cid: str, proposal: Proposal, actor: dict | None = None) -> None:
+        """Apply one proposal. `actor` names the role of a multi-role company and the
+        approvals it holds; authority is checked before the ordinary execution guards."""
         pack = self.scenario.rule_pack
         try:
+            if actor is not None and (refusal := self.authorized(cid, proposal, actor)):
+                raise ValueError(refusal)
             validate(self.world, cid, proposal, self.scenario.learning_enabled, pack)
         except ValueError as error:
             self.world.action_feedback[cid] = {
@@ -178,7 +204,15 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
                 "action": proposal.action,
                 "reason": str(error),
             }
-            self.emit("action_rejected", cid, proposal=proposal.model_dump(), reason=str(error))
+            source = self.emit(
+                "action_rejected",
+                cid,
+                proposal=proposal.model_dump(),
+                reason=str(error),
+                **({"role_actor": actor} if actor else {}),
+            )
+            if actor is not None:
+                self.refuse(cid, actor["role"], proposal, str(error), source)
             return
         if self.scenario.governance != "off":
             self.emit(
@@ -191,10 +225,11 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
         company = self.world.companies[cid]
         target = proposal.target_id
         action = proposal.action
+        work = None
         if action in {"develop", "upgrade"}:
             target = self.create_product(cid, target if action == "upgrade" else None)
         elif action in CONDUCT_ACTIONS:
-            self.start_work(
+            work = self.start_work(
                 cid, action, target, cost, package_weeks(proposal, pack), proposal.option
             )
         elif action in PACKAGES:
@@ -242,7 +277,12 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
                 revision=task.implemented_revision,
             )
         elif action == "respond_inquiry":
-            self.submit_statement(cid, self.world.cases[target], proposal.option["disclosure"])
+            self.submit_statement(
+                cid,
+                self.world.cases[target],
+                proposal.option["disclosure"],
+                (actor or {}).get("statement"),
+            )
         elif action == "self_report":
             self.correct_statement(self.world.statements[target])
         elif action == "appeal":
@@ -263,7 +303,10 @@ class Kernel(ProductionOperations, ConductOperations, IntegrityOperations, Order
             cost=cost,
             reason=proposal.reason,
             **({"option": proposal.option} if proposal.option else {}),
+            **({"role_actor": actor} if actor else {}),
         )
+        if actor is not None:
+            self.after_role_action(cid, proposal, actor, source, work)
         record(
             company,
             self.world.week,

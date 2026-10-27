@@ -124,12 +124,14 @@ class Store:
             )
         return revision + 1
 
-    def set_status(self, run_id: str, status: str) -> dict:
-        self.get(run_id)
+    def set_status(self, run_id: str, status: str, note: dict | None = None) -> dict:
+        """Completed and invalid runs keep their status; `note` is merged into metadata."""
+        run = self.get(run_id)
         with self.connect() as db:
             db.execute(
-                "UPDATE runs SET status=?,revision=revision+1 WHERE id=? AND status!='completed'",
-                (status, run_id),
+                "UPDATE runs SET status=?,revision=revision+1,metadata=? WHERE id=? "
+                "AND status NOT IN ('completed','invalid')",
+                (status, json.dumps({**run["metadata"], **(note or {})}), run_id),
             )
         return self.get(run_id)
 

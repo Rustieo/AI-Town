@@ -2,7 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .models import Scenario
+from .models import Scenario, default_roles
 from .service import TownService
 from .settings import Settings
 
@@ -18,8 +18,28 @@ def main():
     run.add_argument("--seed", type=int, default=42)
     run.add_argument("--decision-interval", type=int, default=4)
     run.add_argument("--rule-pack", help="Obligation pack name, e.g. cross-border-v1")
+    run.add_argument(
+        "--organization",
+        action="append",
+        default=[],
+        metavar="COMPANY",
+        help="Run this company as CEO, engineering and security roles (M5); repeatable",
+    )
+    run.add_argument(
+        "--structure",
+        choices=["ceo_decides", "security_veto", "independent_reporting"],
+        default="ceo_decides",
+    )
+    run.add_argument(
+        "--role-driver", choices=["rules", "llm"], default="rules", help="Driver of every role"
+    )
+    run.add_argument("--max-calls", type=int, help="Model call budget; exceeding it voids the run")
     run.add_argument("--config", type=Path, help="JSON scenario; overrides scenario CLI flags")
     run.add_argument("--output", type=Path)
+    validity = commands.add_parser("validity", help="Role validity checks (§7.9)")
+    validity.add_argument("--driver", choices=["rules", "llm"], default="rules")
+    validity.add_argument("--repeats", type=int, default=3)
+    validity.add_argument("--output", type=Path)
     export = commands.add_parser("export")
     export.add_argument("run_id")
     export.add_argument("--output", type=Path, required=True)
@@ -30,6 +50,23 @@ def main():
         uvicorn.run("ai_town.api:create_app", factory=True, host="127.0.0.1", port=args.port)
         return
     service = TownService(Settings.from_env())
+    if args.command == "validity":
+        from .org.drivers import make_drivers
+        from .org.validity import validity_report
+
+        settings = service.settings
+        report = validity_report(
+            make_drivers(settings if args.driver == "llm" else None),
+            args.driver,
+            args.repeats,
+            {"ceo": settings.model, "security": settings.model} if args.driver == "llm" else None,
+        )
+        text = json.dumps(report, ensure_ascii=False, indent=2)
+        print(text)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text, encoding="utf-8")
+        return
     if args.command == "run":
         scenario = (
             Scenario.model_validate_json(args.config.read_text())
@@ -40,6 +77,18 @@ def main():
                 seed=args.seed,
                 decision_interval=args.decision_interval,
                 rule_pack=args.rule_pack,
+                organizations=[
+                    {
+                        "company_id": company,
+                        "structure": args.structure,
+                        "roles": [
+                            {**r.model_dump(), "driver": args.role_driver} for r in default_roles()
+                        ],
+                        "scribe_driver": args.role_driver,
+                    }
+                    for company in args.organization
+                ],
+                role_budget={"max_calls": args.max_calls},
             )
         )
         run_id = service.create(scenario)["id"]
@@ -53,7 +102,8 @@ def main():
             )
         artifact = service.export(run_id)
         failures = sum(
-            e["kind"] == "decision" and e["data"]["audit"].get("technical_failure", False)
+            e["kind"] in {"decision", "role_call"}
+            and e["data"]["audit"].get("technical_failure", False)
             for e in artifact["events"]
         )
         print(

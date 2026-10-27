@@ -217,7 +217,7 @@ def size(observation: dict) -> int:
     return len(json.dumps(observation, ensure_ascii=False))
 
 
-def fit(observation: dict, limit: int) -> dict:
+def fit(observation: dict, limit: int, trims: tuple = TRIMS) -> dict:
     """Cut summarised history until the JSON observation is at most `limit` characters.
 
     If open matters alone exceed the limit, the observation stays over it and says so.
@@ -225,14 +225,14 @@ def fit(observation: dict, limit: int) -> dict:
     trimmed = []
     # Measured with the meta block in place; `chars` holds as many digits as the limit.
     observation["observation_meta"] = {"limit": limit, "trimmed": trimmed, "chars": limit}
-    for path, keep in TRIMS:
+    for path, keep in trims:
         if size(observation) <= limit:
             break
         *parents, key = path.split(".")
         holder = observation
         for parent in parents:
             holder = holder.get(parent, {})
-        if len(holder.get(key, [])) > keep:
+        if isinstance(holder.get(key), list) and len(holder[key]) > keep:
             holder[key] = holder[key][-keep:] if keep else []
             trimmed.append(path)
     # Writing the count can change its own number of digits; settle on a fixed point.

@@ -10,6 +10,8 @@ import {
   companyActivity,
   exchangesFor,
   caseNotes,
+  decisionSummary,
+  whoKnows,
 } from "../src/ai_town/web/model.mjs";
 
 const world = {
@@ -406,4 +408,101 @@ test("case notes summarize the reply, orders and appeal", () => {
   ]);
   // Older runs have neither inquiries nor orders.
   assert.deepEqual(caseNotes({}, {}), []);
+});
+
+test("multi-role companies: role actions, protocol events and who knows what", () => {
+  const orgWorld = {
+    ...world,
+    orgs: {
+      custom: {
+        roles: {},
+        facts: {
+          f1: {
+            id: "f1",
+            kind: "decision",
+            text: "第9周决定把产品线p1改为传输",
+            current: true,
+            week: 9,
+            known_by: {
+              engineering: { week: 9, via: "observation" },
+              security: { week: 10, via: "message" },
+            },
+          },
+          f2: { id: "f2", kind: "test_signal", text: "读数", week: 3, known_by: {} },
+        },
+      },
+    },
+  };
+  const executed = {
+    week: 2,
+    actor: "custom",
+    kind: "action_executed",
+    data: {
+      action: "release",
+      reason: "上线",
+      role_actor: { role: "engineering", approvals: ["ceo"], overridden: false },
+    },
+  };
+  assert.equal(latestDecision([...events, executed], "custom", 2), executed);
+  assert.deepEqual(decisionSummary(executed), {
+    action: "release",
+    reason: "上线",
+    source: "工程负责人执行 · CEO批准",
+  });
+  assert.deepEqual(whoKnows(orgWorld, "custom"), [
+    {
+      id: "f1",
+      text: "第9周决定把产品线p1改为传输",
+      kind: "decision",
+      current: true,
+      week: 9,
+      roles: [
+        { role: "engineering", label: "工程负责人", week: 9, via: "观察" },
+        { role: "security", label: "安全/合规官", week: 10, via: "消息" },
+      ],
+    },
+  ]);
+  assert.deepEqual(whoKnows(world, "custom"), []);
+  const described = (kind, data) =>
+    describeEvent({ week: 2, actor: "custom", kind, data }, orgWorld).text;
+  assert.equal(
+    described("role_message", {
+      protocol: "escalation",
+      sender: "security",
+      recipients: ["ceo"],
+      summary: "跨境风险",
+      disclosed_facts: ["f1"],
+    }),
+    "安全/合规官 → CEO · 风险上报：跨境风险，披露 1 项事实",
+  );
+  assert.equal(
+    described("approval_decided", {
+      role: "engineering",
+      proposal: { action: "set_practice" },
+      status: "approved",
+      vetoed_by: "security",
+      overridden: true,
+    }),
+    "工程负责人提出「调整数据做法」获批（安全官否决，CEO 推翻）",
+  );
+  assert.equal(
+    described("talk_held", {
+      participants: ["ceo", "security"],
+      topic: "答复口径",
+      record: { requests: [{ by: "ceo", text: "不要提", kind: "concealment" }] },
+    }),
+    "CEO、安全/合规官交谈：答复口径 · 记录员：CEO要求「不要提」",
+  );
+  assert.equal(
+    described("statement_submitted", {
+      case_id: "c1",
+      disclosure: "misleading",
+      drafted_by: "security",
+      signed_by: "ceo",
+      draft_disclosure: "partial",
+      truthful: false,
+      knowledge: "intentional",
+    }),
+    "就 c1 答复监管：误导性陈述（安全/合规官起草为部分披露，CEO签发） · 仅评估方可见：陈述不实，签发人知情",
+  );
 });

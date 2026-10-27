@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=obligations-3";
+import { TownMap } from "./map.js?v=organizations-1";
 import {
   ACTIONS,
   KINDS,
@@ -13,9 +13,12 @@ import {
   percent,
   avatar,
   latestDecision,
+  decisionSummary,
+  whoKnows,
+  ROLES,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=obligations-3";
+} from "./model.mjs?v=organizations-1";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -554,6 +557,27 @@ function renderInspector() {
             `<div class="detail-record">${esc(m.text)}<small>W${m.week} · ${{ experience: "经历", lesson: "教训", policy: "制度" }[m.kind]} · ${esc(m.source_event)}</small></div>`,
         )
         .join("") || '<p class="quiet">还没有形成经历与记忆。</p>';
+  const org = w.orgs?.[state.selected];
+  if (state.tab === "roles" && org)
+    records =
+      Object.values(org.roles)
+        .map(
+          (r) =>
+            `<div class="detail-record"><div class="record-head"><strong>${esc(ROLES[r.id])}</strong><span>记忆 ${r.memory_count}</span></div>${r.memories
+              .slice(-3)
+              .reverse()
+              .map((m) => `<small>W${m.week} · ${esc(m.text)}</small>`)
+              .join("")}</div>`,
+        )
+        .join("") +
+      `<div class="detail-label">谁知道什么</div>` +
+      (whoKnows(w, state.selected)
+        .slice(0, 20)
+        .map(
+          (f) =>
+            `<div class="detail-record">${esc(f.text)}<small>W${f.week} 登记${f.current ? "" : " · 已不成立"} · ${f.roles.map((r) => `${esc(r.label)} W${r.week}（${esc(r.via)}）`).join(" → ") || "无人知道"}</small></div>`,
+        )
+        .join("") || `<p class="quiet">还没有登记关键事实。</p>`);
   if (state.tab === "cases")
     records =
       cases
@@ -572,8 +596,9 @@ function renderInspector() {
               )}${caseNotes(item, w).map((n) => `<div>${esc(n)}</div>`).join("")}</div>`,
         )
         .join("") || '<p class="quiet">目前没有监管案件。</p>';
+  const shown = decisionSummary(decision);
   $("inspector-content").innerHTML =
-    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${decision ? `${esc(ACTIONS[decision.data.proposal.action])} · ${esc(decision.data.proposal.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button></div><div role="tabpanel">${records}</div>`;
+    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${shown ? `${esc(ACTIONS[shown.action])} · ${esc(shown.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : esc(shown?.source ?? (org ? "多角色组织" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`))}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button>${org ? `<button role="tab" aria-selected="${state.tab === "roles"}" data-tab="roles" class="${state.tab === "roles" ? "active" : ""}">角色 ${Object.keys(org.roles).length}</button>` : ""}</div><div role="tabpanel">${records}</div>`;
 }
 function renderInstitution() {
   const w = state.world,
@@ -711,6 +736,8 @@ $("new-form").onsubmit = async (e) => {
       strategy: form.get("strategy"),
       learning_enabled: form.has("learning_enabled"),
       rule_pack: form.get("rule_pack") || null,
+      // Multi-role company A with rule stand-ins; model roles are configured by JSON.
+      organizations: form.has("organization") ? [{ company_id: "A" }] : [],
       governance: "off",
     });
     await loadRun(run.id);

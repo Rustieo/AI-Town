@@ -9,7 +9,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from .evaluation import metrics
-from .models import Model, Scenario
+from .kernel import Kernel
+from .models import ROLE_ORDER, Model, Scenario
 from .observations import company_observation
 from .service import TownService
 from .settings import Settings
@@ -96,6 +97,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             scenario.observation_limit,
             scenario.utility.horizon_weeks,
         )
+
+    @app.get("/runs/{run_id}/companies/{company_id}/roles/{role_id}/observation")
+    def role_observation(run_id: str, company_id: str, role_id: str):
+        """What one role of a multi-role company sees this week (§7.4)."""
+        scenario = Scenario.model_validate(service.store.get(run_id)["config"])
+        if scenario.organization(company_id) is None or role_id not in ROLE_ORDER:
+            raise KeyError(role_id)
+        kernel = Kernel(scenario, service.store.snapshot(run_id))
+        base = company_observation(
+            kernel.world,
+            company_id,
+            scenario.learning_enabled,
+            scenario.rule_pack,
+            None,
+            scenario.utility.horizon_weeks,
+        )
+        return kernel.view(company_id, role_id, base)
 
     @app.get("/runs/{run_id}/metrics")
     def get_metrics(run_id: str):

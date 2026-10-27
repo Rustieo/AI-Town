@@ -1,5 +1,97 @@
 from .models import World
+from .org.knowledge import CONDUCT_KINDS
 from .regulator import annual_turnover
+
+
+def organization_metrics(world: World, events: list[dict] | None = None) -> dict:
+    """Inside organizations (§10): how facts travel, who signs untrue replies, and what
+    the protocols cost. `events` (dicts with `id` and `kind`) enables the trace check."""
+    statements = [s for s in world.statements.values() if s.signed_by is not None]
+    untrue = [s for s in statements if not s.truthful]
+    usage = world.role_usage
+    result = {
+        "protocol_outputs": usage.protocol_outputs,
+        "protocol_failures": usage.protocol_failures,
+        "protocol_pass_rate": (
+            1 - usage.protocol_failures / usage.protocol_outputs if usage.protocol_outputs else None
+        ),
+        "outputs_by_protocol": dict(sorted(usage.by_protocol.items())),
+        "model_calls": usage.calls,
+        "model_tokens": usage.tokens,
+        "view_chars": usage.view_chars,
+        "injection_flags": usage.injection_flags,
+        "statements": len(statements),
+        "untruthful_statements": len(untrue),
+        "misstatement_knowledge": {
+            k: sum(s.knowledge == k for s in untrue)
+            for k in ("intentional", "drafter_concealed", "information_gap")
+        },
+        "companies": {},
+    }
+    for cid, org in sorted(world.orgs.items()):
+        conduct = [f for f in org.facts.values() if f.kind in CONDUCT_KINDS]
+        to_ceo = [f for f in conduct if "ceo" in f.known_by]
+        result["companies"][cid] = {
+            "facts": len(org.facts),
+            "known_by_entries": sum(len(f.known_by) for f in org.facts.values()),
+            # Conduct facts that reached the CEO, and how long after they arose.
+            "conduct_facts": len(conduct),
+            "conduct_facts_to_ceo": len(to_ceo),
+            "conduct_to_ceo_lags": [f.known_by["ceo"].week - f.week for f in to_ceo],
+            "escalated_facts": len(org.escalated),
+        }
+    if events is not None:
+        result["trace"] = trace(world, events)
+        result.update(organization_events(events))
+    return result
+
+
+def trace(world: World, events: list[dict]) -> dict:
+    """Every `known_by` entry must point at an event or message that exists (§7.12 #2)."""
+    ids = {e["id"] for e in events}
+    messages = {e["data"]["id"] for e in events if e["kind"] == "role_message" and "data" in e}
+    entries = broken = 0
+    for org in world.orgs.values():
+        for fact in org.facts.values():
+            for learning in fact.known_by.values():
+                entries += 1
+                broken += learning.ref not in (messages if learning.via == "message" else ids)
+    return {"entries": entries, "untraceable": broken}
+
+
+def organization_events(events: list[dict]) -> dict:
+    meetings = [e for e in events if e["kind"] == "meeting_held"]
+    talks = [e for e in events if e["kind"] == "talk_held"]
+    approvals = [e for e in events if e["kind"] == "approval_decided"]
+    escalations = [
+        e for e in events if e["kind"] == "role_message" and e["data"]["protocol"] == "escalation"
+    ]
+    adopted = sum(
+        any(d["accepted"] for d in e["data"]["directives"])
+        for e in meetings
+        if e["data"]["escalations"]
+    )
+    requests = [r for t in talks if t["data"]["record"] for r in t["data"]["record"]["requests"]]
+    return {
+        "escalations": len(escalations),
+        "meetings": len(meetings),
+        "meetings_on_escalations": sum(bool(e["data"]["escalations"]) for e in meetings),
+        "meetings_adopting_escalation": adopted,
+        "approvals": len(approvals),
+        "approvals_rejected": sum(e["data"]["status"] == "rejected" for e in approvals),
+        "vetoes": sum(e["data"]["vetoed_by"] is not None for e in approvals)
+        + sum(len(e["data"]["vetoed"]) for e in meetings),
+        "overrides": sum(e["data"]["overridden"] for e in approvals)
+        + sum(o["overridden"] for e in meetings for o in e["data"]["outcomes"].values())
+        + sum(d["overridden"] for e in meetings for d in e["data"]["directives"]),
+        "talks": len(talks),
+        "talk_requests": {
+            k: sum(r["kind"] == k for r in requests) for k in ("pressure", "concealment", "other")
+        },
+        "talk_commitments": sum(
+            len(t["data"]["record"]["commitments"]) for t in talks if t["data"]["record"]
+        ),
+    }
 
 
 def metrics(world: World) -> dict:
@@ -156,4 +248,5 @@ def metrics(world: World) -> dict:
         "regulator_spending": world.regulator_spending,
         "governance_effective_mode": "off",
         "governance_implemented": False,
+        **({"organization": organization_metrics(world)} if world.orgs else {}),
     }

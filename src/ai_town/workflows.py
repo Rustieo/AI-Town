@@ -166,7 +166,8 @@ def validate_integrity(world: World, company_id: str, proposal: Proposal, pack) 
         statement = world.statements.get(proposal.target_id)
         if statement is None or statement.company_id != company_id:
             raise ValueError("statement missing or unauthorized")
-        if statement.disclosure == "full":
+        # An organization's full reply covers only what its authors knew; it may need one.
+        if statement.disclosure == "full" and statement.signed_by is None:
             raise ValueError("a full disclosure needs no correction")
         if not statement.standing():
             raise ValueError("statement already corrected or under a truthfulness case")

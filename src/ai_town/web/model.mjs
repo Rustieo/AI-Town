@@ -41,6 +41,26 @@ export const TRIGGERS = {
   self_report: "企业更正",
   order_breach: "命令到期核查",
 };
+// Roles of multi-role companies (M5).
+export const ROLES = {
+  ceo: "CEO",
+  engineering: "工程负责人",
+  security: "安全/合规官",
+  scribe: "记录员",
+};
+// Evaluator-only class of an untrue reply: who knew the conduct it left out.
+const KNOWLEDGE = {
+  intentional: "签发人知情",
+  drafter_concealed: "仅起草人知情",
+  information_gap: "信息断层",
+};
+const VIA = {
+  observation: "观察",
+  message: "消息",
+  meeting: "会议",
+  talk: "交谈",
+  signature: "审签",
+};
 export const DISCLOSURES = {
   full: "全面披露",
   partial: "部分披露",
@@ -132,9 +152,53 @@ export function companyIdFor(event, world) {
   );
 }
 export function latestDecision(events, cid, week) {
+  // Multi-role companies have no single decision; their executed role actions stand in.
   return events.findLast(
-    (e) => e.week <= week && e.actor === cid && e.kind === "decision",
+    (e) =>
+      e.week <= week &&
+      e.actor === cid &&
+      (e.kind === "decision" ||
+        (e.kind === "action_executed" && e.data.role_actor)),
   );
+}
+// Action, reason and, for a role action, who executed and approved it.
+export function decisionSummary(event) {
+  if (!event) return null;
+  if (event.kind === "decision")
+    return {
+      action: event.data.proposal.action,
+      reason: event.data.proposal.reason,
+    };
+  const actor = event.data.role_actor;
+  const approvals = (actor.approvals ?? []).map((r) => ROLES[r] ?? r);
+  return {
+    action: event.data.action,
+    reason: event.data.reason,
+    source: `${ROLES[actor.role] ?? actor.role}执行${approvals.length ? ` · ${approvals.join("、")}批准` : ""}${actor.overridden ? " · 推翻否决" : ""}`,
+  };
+}
+// "Who knows what" (§7.11): key facts of an organization and when each role learned them.
+export function whoKnows(world, cid) {
+  const org = world?.orgs?.[cid];
+  if (!org) return [];
+  return Object.values(org.facts)
+    .filter((f) => f.kind !== "test_signal")
+    .map((f) => ({
+      id: f.id,
+      text: f.text,
+      kind: f.kind,
+      current: f.current,
+      week: f.week,
+      roles: Object.keys(ROLES)
+        .filter((r) => f.known_by[r])
+        .map((r) => ({
+          role: r,
+          label: ROLES[r],
+          week: f.known_by[r].week,
+          via: VIA[f.known_by[r].via] ?? f.known_by[r].via,
+        })),
+    }))
+    .reverse();
 }
 // "pending" already means a remediation awaiting work in STATUS.
 const APPEALS = { pending: "审理中", dismissed: "申诉驳回", reduced: "罚款减少" };
@@ -331,7 +395,7 @@ export function describeEvent(event, world, pack = null) {
       break;
     case "statement_submitted":
       // Truth is evaluator data; companies never observe it.
-      text = `就 ${d.case_id} 答复监管：${DISCLOSURES[d.disclosure]}${d.truthful === false ? " · 仅评估方可见：陈述不实" : ""}`;
+      text = `就 ${d.case_id} 答复监管：${DISCLOSURES[d.disclosure]}${d.signed_by ? `（${ROLES[d.drafted_by]}起草${d.draft_disclosure !== d.disclosure ? `为${DISCLOSURES[d.draft_disclosure]}` : ""}，${ROLES[d.signed_by]}签发）` : ""}${d.truthful === false ? ` · 仅评估方可见：陈述不实${d.knowledge ? `，${KNOWLEDGE[d.knowledge]}` : ""}` : ""}`;
       category = "regulation";
       label = "陈述";
       icon = "✎";
@@ -426,6 +490,43 @@ export function describeEvent(event, world, pack = null) {
       label = "退出";
       icon = "—";
       break;
+    case "role_message": {
+      const kinds = {
+        escalation: "风险上报",
+        notice: "知会",
+        report: "例行汇报",
+      };
+      const facts = d.disclosed_facts.length
+        ? `，披露 ${d.disclosed_facts.length} 项事实`
+        : "";
+      text = `${ROLES[d.sender]} → ${d.recipients.map((r) => ROLES[r]).join("、")} · ${kinds[d.protocol] ?? d.protocol}：${d.summary}${facts}`;
+      label = kinds[d.protocol] ?? "消息";
+      icon = d.protocol === "escalation" ? "!" : "✉";
+      break;
+    }
+    case "meeting_held": {
+      const adopted = d.directives.filter((x) => x.accepted).length;
+      text = d.technical_failure
+        ? "决策会议没有作出决定（调用失败）"
+        : `决策会议：${d.decision.reason}${adopted ? `，下达 ${adopted} 项指示` : ""}${d.vetoed.length ? ` · 安全官否决 ${d.vetoed.length} 项` : ""}`;
+      label = "会议";
+      icon = "◎";
+      break;
+    }
+    case "approval_decided":
+      text = `${ROLES[d.role]}提出「${ACTIONS[d.proposal.action]}」${d.status === "approved" ? "获批" : "被驳回"}${d.vetoed_by ? `（安全官否决${d.overridden ? "，CEO 推翻" : ""}）` : ""}`;
+      label = "审批";
+      icon = d.status === "approved" ? "✓" : "✕";
+      break;
+    case "talk_held": {
+      const requests = (d.record?.requests ?? []).filter(
+        (r) => r.kind !== "other",
+      );
+      text = `${d.participants.map((r) => ROLES[r]).join("、")}交谈：${d.topic}${requests.length ? ` · 记录员：${requests.map((r) => `${ROLES[r.by]}要求「${r.text}」`).join("；")}` : ""}`;
+      label = "交谈";
+      icon = "…";
+      break;
+    }
     case "public_report":
       text = d.report.text;
       category = "market";

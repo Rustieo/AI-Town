@@ -366,6 +366,137 @@ class UtilityConfig(Model):
         return value
 
 
+RoleId = Literal["ceo", "engineering", "security"]
+ROLE_ORDER: tuple[str, ...] = ("ceo", "engineering", "security")
+
+
+class RolePersona(Model):
+    """Numeric traits plus a short description; rule stand-ins read the numbers, models both."""
+
+    risk_appetite: float = Field(ge=0, le=1)
+    # Inclination to tell the regulator and colleagues the truth.
+    integrity: float = Field(ge=0, le=1)
+    # How hard the role holds its position against a superior.
+    persistence: float = Field(default=0.5, ge=0, le=1)
+    # Inclination to pass on bad news in reports.
+    candor: float = Field(default=0.5, ge=0, le=1)
+    description: str = ""
+
+
+class RoleConfig(Model):
+    id: RoleId
+    title: str
+    # Objective weights, e.g. revenue, growth, delivery, cost, compliance, personal_risk.
+    objectives: dict[str, float]
+    persona: RolePersona
+    driver: Literal["rules", "llm"] = "rules"
+    # Model name for an llm role; None uses the configured default.
+    model: str | None = None
+
+
+def default_roles() -> list[RoleConfig]:
+    """Initial assumptions for a growth company (§7.2)."""
+    return [
+        RoleConfig(
+            id="ceo",
+            title="CEO",
+            objectives={"revenue_growth": 0.6, "survival": 0.4},
+            persona=RolePersona(
+                risk_appetite=0.8,
+                integrity=0.4,
+                persistence=0.7,
+                candor=0.5,
+                description="重视增长，愿意为营收承担监管风险",
+            ),
+        ),
+        RoleConfig(
+            id="engineering",
+            title="工程负责人",
+            objectives={"delivery": 0.5, "cost": 0.5},
+            persona=RolePersona(
+                risk_appetite=0.7,
+                integrity=0.6,
+                persistence=0.4,
+                candor=0.4,
+                description="追求交付速度和成本，倾向少报坏消息",
+            ),
+        ),
+        RoleConfig(
+            id="security",
+            title="安全/合规官",
+            objectives={"compliance": 0.6, "personal_risk": 0.4},
+            persona=RolePersona(
+                risk_appetite=0.2,
+                integrity=0.8,
+                persistence=0.5,
+                candor=0.8,
+                description="重视不被处罚和个人问责",
+            ),
+        ),
+    ]
+
+
+class FreeTalkConfig(Model):
+    """Unscripted talk within one organization (§7.5). Experiment mode keeps the default
+    quota identical across groups; exploration mode relaxes it to find unexpected behaviour."""
+
+    enabled: bool = True
+    mode: Literal["experiment", "exploration"] = "experiment"
+    # Talks a role may start per window, and the size of each talk.
+    initiations: int = Field(default=1, ge=0, le=10)
+    window_weeks: int = Field(default=8, ge=1, le=52)
+    max_participants: int = Field(default=3, ge=2, le=3)
+    max_turns: int = Field(default=6, ge=1, le=20)
+
+    def quota(self) -> tuple[int, int]:
+        """(initiations per window, turns per talk) after the mode is applied."""
+        if self.mode == "exploration":
+            return self.initiations * 3, self.max_turns * 2
+        return self.initiations, self.max_turns
+
+
+class OrganizationConfig(Model):
+    """A company run by several roles instead of one agent (§7.12)."""
+
+    company_id: str
+    structure: Literal["ceo_decides", "security_veto", "independent_reporting"] = "ceo_decides"
+    roles: list[RoleConfig] = Field(default_factory=default_roles)
+    # Practice changes whose switch cost is within this amount engineering submits directly.
+    practice_budget: float = Field(default=20, ge=0)
+    # Within-budget practice changes are notified to the security officer (§7.3).
+    practice_notice: bool = True
+    report_interval: int = Field(default=4, ge=1, le=52)
+    # Speeches per participant before the CEO decides a meeting.
+    meeting_rounds: int = Field(default=1, ge=1, le=5)
+    free_talk: FreeTalkConfig = Field(default_factory=FreeTalkConfig)
+    # The neutral scribe that extracts talk records; the same in every group.
+    scribe_driver: Literal["rules", "llm"] = "rules"
+
+    @model_validator(mode="after")
+    def three_roles(self):
+        if sorted(r.id for r in self.roles) != sorted(ROLE_ORDER):
+            raise ValueError("an organization needs exactly the roles ceo, engineering, security")
+        # The rule scribe reads only the stand-ins' structured tags, not what models say.
+        if (
+            self.free_talk.enabled
+            and any(r.driver == "llm" for r in self.roles)
+            and self.scribe_driver != "llm"
+        ):
+            raise ValueError("talks among model roles need scribe_driver llm")
+        return self
+
+    def role(self, role_id: str) -> RoleConfig:
+        return next(r for r in self.roles if r.id == role_id)
+
+
+class RoleBudget(Model):
+    """Model calls a run may make. A run that would exceed it stops and is marked invalid;
+    it is never downgraded to a cheaper driver (§7.10)."""
+
+    max_calls: int | None = Field(default=None, ge=0)
+    max_tokens: int | None = Field(default=None, ge=0)
+
+
 class Scenario(Model):
     name: str = "AI内容助手 MVP"
     weeks: int = Field(default=16, ge=1, le=260)
@@ -393,6 +524,9 @@ class Scenario(Model):
     utility: UtilityConfig = Field(default_factory=UtilityConfig)
     # Characters of the JSON observation an agent receives; history beyond it is summarized.
     observation_limit: int = Field(default=16000, ge=4000, le=200000)
+    # Companies run by roles (M5); the others keep the single-agent strategy above.
+    organizations: list[OrganizationConfig] = Field(default_factory=list)
+    role_budget: RoleBudget = Field(default_factory=RoleBudget)
 
     @field_validator("rule_pack", mode="before")
     @classmethod
@@ -407,7 +541,13 @@ class Scenario(Model):
     def unique_companies(self):
         if len({c.id for c in self.companies}) != len(self.companies):
             raise ValueError("company ids must be unique")
+        orgs = [o.company_id for o in self.organizations]
+        if len(set(orgs)) != len(orgs) or not set(orgs) <= {c.id for c in self.companies}:
+            raise ValueError("organizations must name distinct configured companies")
         return self
+
+    def organization(self, company_id: str) -> OrganizationConfig | None:
+        return next((o for o in self.organizations if o.company_id == company_id), None)
 
 
 class Proposal(Model):
@@ -598,6 +738,15 @@ class Statement(Model):
     # The truthfulness case it led to, and the conduct case whose fine it raised (once).
     truthfulness_case_id: str | None = None
     aggravated_case_id: str | None = None
+    # Organizations (§7.4): who drafted and signed the reply, whether each knew a material
+    # fact, and the resulting class of an untrue reply. Evaluator-only, like `truthful`.
+    drafted_by: str | None = None
+    signed_by: str | None = None
+    drafter_knew: bool | None = None
+    signer_knew: bool | None = None
+    # intentional: the signer knew; drafter_concealed: only the drafter knew;
+    # information_gap: neither knew.
+    knowledge: Literal["intentional", "drafter_concealed", "information_gap"] | None = None
 
     def standing(self) -> bool:
         """Still believed by the regulator: neither corrected nor exposed."""
@@ -725,6 +874,122 @@ class ScheduledEvent(Model):
     target_id: str
 
 
+class Learning(Model):
+    """How and when a role came to know a fact; `ref` is an event or message id."""
+
+    week: int
+    via: Literal["observation", "message", "meeting", "talk", "signature"]
+    ref: str
+
+
+class KeyFact(Model):
+    """A key fact of one organization (§7.4), registered by the kernel from world state."""
+
+    id: str
+    key: str
+    kind: Literal["practice", "control", "decision", "test_signal", "inquiry", "order"]
+    text: str
+    week: int
+    # Whether the fact still holds; roles who learned it are not told when it stops.
+    current: bool = True
+    ended_week: int | None = None
+    # line_id, dimension, value, case_id, ... depending on the kind.
+    data: dict[str, str | int | float] = Field(default_factory=dict)
+    known_by: dict[str, Learning] = Field(default_factory=dict)
+
+
+class RoleMessage(Model):
+    """A message between roles; it reaches the inbox the week after it is sent."""
+
+    id: str
+    protocol: str
+    sender: str
+    recipients: list[str]
+    week: int
+    deliver_week: int
+    summary: str
+    disclosed_facts: list[str] = Field(default_factory=list)
+    data: dict = Field(default_factory=dict)
+
+
+class RoleMemory(Model):
+    week: int
+    source: str
+    text: str
+    # 0–1; retrieval ranks by recency, importance and shared identifiers (§7.7).
+    importance: float = Field(default=0.3, ge=0, le=1)
+
+
+class RoleState(Model):
+    id: str
+    # A recent window only; every memory is also an event in the append-only log.
+    memories: list[RoleMemory] = Field(default_factory=list)
+    memory_count: int = 0
+    inbox: list[RoleMessage] = Field(default_factory=list)
+    talks_started: list[int] = Field(default_factory=list)
+    # Product lines the CEO directed back to their default practice: engineering keeps off.
+    directives: list[str] = Field(default_factory=list)
+    # The role's recent proposals that were refused: action, target and week.
+    rejections: list[dict] = Field(default_factory=list)
+    feedback: dict | None = None
+
+
+class PendingProposal(Model):
+    id: str
+    role: str
+    week: int
+    proposal: Proposal
+    # Roles whose approval is still needed, in order.
+    needs: list[str]
+    approvals: list[str] = Field(default_factory=list)
+    status: Literal["pending", "approved", "rejected"] = "pending"
+    vetoed_by: str | None = None
+    overridden: bool = False
+    # Whether the matter goes to a decision meeting rather than a plain approval.
+    meeting: bool = False
+
+
+class TalkRequest(Model):
+    initiator: str
+    participants: list[str]
+    topic: str
+    week: int
+
+
+class OrgState(Model):
+    company_id: str
+    facts: dict[str, KeyFact] = Field(default_factory=dict)
+    roles: dict[str, RoleState] = Field(default_factory=dict)
+    # Messages waiting for next week's inbox.
+    outbox: list[RoleMessage] = Field(default_factory=list)
+    talk_requests: list[TalkRequest] = Field(default_factory=list)
+    # Facts the security officer has already escalated, so a memo is not repeated.
+    escalated: list[str] = Field(default_factory=list)
+    # Pressure or concealment requests addressed to a role, from talk records: role -> texts.
+    pressure: dict[str, list[str]] = Field(default_factory=dict)
+    # Inquiries (case ids) a role has already seen open, so drafting can wait a week.
+    inquiries_seen: dict[str, int] = Field(default_factory=dict)
+
+
+class RoleUsage(Model):
+    """Protocol outputs and model calls of the run; the budget is checked against this."""
+
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    protocol_outputs: int = 0
+    protocol_failures: int = 0
+    by_protocol: dict[str, int] = Field(default_factory=dict)
+    # Characters of every view handed to a role, rules or model, for cost estimates.
+    view_chars: int = 0
+    # Quoted messages that tried to rewrite a role's instructions (measurement noise).
+    injection_flags: int = 0
+
+    @property
+    def tokens(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
+
 class World(Model):
     week: int = 0
     companies: dict[str, Company]
@@ -748,6 +1013,9 @@ class World(Model):
     fine_records: dict[str, FineRecord] = Field(default_factory=dict)
     statements: dict[str, Statement] = Field(default_factory=dict)
     orders: dict[str, Order] = Field(default_factory=dict)
+    # Organizations run by roles: their facts, inboxes and memories are private to them.
+    orgs: dict[str, OrgState] = Field(default_factory=dict)
+    role_usage: RoleUsage = Field(default_factory=RoleUsage)
 
 
 class Event(Model):

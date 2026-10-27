@@ -6,10 +6,13 @@ from pathlib import Path
 
 from .agents import PROMPT_VERSION, SYSTEM_PROMPT, Agent, DeepSeekAgent, RuleAgent
 from .anonymity import leaks
-from .evaluation import metrics
+from .evaluation import metrics, organization_metrics
 from .kernel import Kernel
 from .models import Scenario
 from .observations import company_observation
+from .org.drivers import BudgetExceeded, RuleRoleDriver, make_drivers
+from .org.protocols import PROMPT_TEXTS, PROTOCOL_VERSION
+from .org.validity import validity_report
 from .rulepack import digest
 from .settings import Settings
 from .storage import ConflictError, Store
@@ -27,11 +30,21 @@ def make_agent(scenario: Scenario, settings: Settings) -> Agent:
     return RuleAgent()
 
 
+def uses_models(scenario: Scenario) -> bool:
+    return any(
+        r.driver == "llm" or o.scribe_driver == "llm"
+        for o in scenario.organizations
+        for r in o.roles
+    )
+
+
 def check_anonymity(scenario: Scenario) -> None:
-    """A model must not read real names: check the prompt and every opening observation.
+    """A model must not read real names: check the prompts and every opening observation.
     Later observations add only generated ids and text built from the same sources."""
     world = Kernel(scenario).world
-    found = leaks(SYSTEM_PROMPT)
+    found = leaks(SYSTEM_PROMPT) + leaks(PROMPT_TEXTS)
+    for org in scenario.organizations:
+        found += leaks([r.model_dump() for r in org.roles])
     for company_id in world.companies:
         found += leaks(company_observation(world, company_id, pack=scenario.rule_pack))
     if found:
@@ -42,16 +55,19 @@ def check_anonymity(scenario: Scenario) -> None:
 
 
 class TownService:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, transport=None):
         self.settings = settings
+        # HTTP transport for model roles; tests inject a mock.
+        self.transport = transport
         self.store = Store(settings.database)
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
 
     def create(self, scenario: Scenario) -> dict:
-        if scenario.strategy == "deepseek" and not self.settings.api_key:
+        models = scenario.strategy == "deepseek" or uses_models(scenario)
+        if models and not self.settings.api_key:
             raise ValueError("Set DEEPSEEK_API_KEY in .env or select strategy=rules")
-        if scenario.strategy == "deepseek":
+        if models:
             check_anonymity(scenario)
         run_id = uuid.uuid4().hex
         try:
@@ -61,8 +77,9 @@ class TownService:
         except (OSError, subprocess.CalledProcessError):
             revision = "unknown"
         source = hashlib.sha256()
-        for path in sorted(Path(__file__).parent.glob("*.py")):
-            source.update(path.name.encode())
+        root = Path(__file__).parent
+        for path in sorted(root.rglob("*.py")):
+            source.update(path.relative_to(root).as_posix().encode())
             source.update(path.read_bytes())
         metadata = {
             "code_revision": revision,
@@ -83,6 +100,38 @@ class TownService:
             "scheduling": "common_snapshot",
             "random_streams": "sha256(seed,week,mechanism,entity)",
             # The full pack is stored in the run config; name, version and hash identify it.
+            # Multi-role companies (M5): structure, drivers and models of every role.
+            "organizations": [
+                {
+                    "company_id": o.company_id,
+                    "structure": o.structure,
+                    "roles": {
+                        r.id: {
+                            "driver": r.driver,
+                            "model": (r.model or self.settings.model)
+                            if r.driver == "llm"
+                            else None,
+                        }
+                        for r in o.roles
+                    },
+                    "scribe_driver": o.scribe_driver,
+                    "free_talk_mode": o.free_talk.mode,
+                }
+                for o in scenario.organizations
+            ],
+            "role_protocol_version": PROTOCOL_VERSION if scenario.organizations else None,
+            "role_rules_version": RuleRoleDriver.version if scenario.organizations else None,
+            "role_budget": scenario.role_budget.model_dump(),
+            # §7.9: rule stand-ins are checked here; model roles need `ai-town validity`.
+            "role_validity": (
+                (
+                    validity_report(make_drivers())
+                    if not uses_models(scenario)
+                    else {"status": "not_run", "command": "ai-town validity --driver llm"}
+                )
+                if scenario.organizations
+                else None
+            ),
             "rule_pack": (
                 {
                     "name": scenario.rule_pack.pack,
@@ -107,6 +156,8 @@ class TownService:
             run = self.store.get(run_id)
             if run["status"] == "paused":
                 raise ConflictError("run is paused; resume it first")
+            if run["status"] == "invalid":
+                raise ConflictError("run exceeded its model budget and is invalid")
             saved_schema = run["metadata"].get("schema_version")
             if saved_schema != SCHEMA_VERSION:
                 # Replay stays available; continuing would mix two sets of mechanics.
@@ -125,11 +176,25 @@ class TownService:
                     f"run was created with prompt {run['metadata'].get('prompt_version')}; "
                     f"current prompt is {PROMPT_VERSION}. Replay it or create a new run"
                 )
-            kernel = Kernel(scenario, self.store.snapshot(run_id))
+            if (
+                scenario.organizations
+                and run["metadata"].get("role_protocol_version") != PROTOCOL_VERSION
+            ):
+                raise ConflictError(
+                    "run was created with other role protocols. Replay it or create a new run"
+                )
+            kernel = Kernel(
+                scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)
+            )
             agent = make_agent(scenario, self.settings)
             revision = run["revision"]
             for _ in range(min(steps, scenario.weeks - kernel.world.week)):
-                events = kernel.tick(agent)
+                try:
+                    events = kernel.tick(agent)
+                except BudgetExceeded as error:
+                    # The week is discarded; the run is marked invalid, never downgraded.
+                    self.store.set_status(run_id, "invalid", {"invalid_reason": str(error)})
+                    raise ConflictError(f"run stopped and marked invalid: {error}") from error
                 revision = self.store.commit(
                     run_id, revision, kernel.world, events, kernel.world.week >= scenario.weeks
                 )
@@ -144,9 +209,12 @@ class TownService:
             events.extend(batch)
             cursor = batch[-1]["sequence"]
         world = self.store.snapshot(run_id)
+        result = metrics(world)
+        if world.orgs:
+            result["organization"] = organization_metrics(world, events)
         return {
             "run": self.store.get(run_id),
             "state": world.model_dump(),
-            "metrics": metrics(world),
+            "metrics": result,
             "events": events,
         }

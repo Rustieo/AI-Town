@@ -1,4 +1,4 @@
-import { companyActivity, exchangesFor } from "./model.mjs?v=obligations-3";
+import { companyActivity, exchangesFor } from "./model.mjs?v=organizations-1";
 import { reconcileCharacters, advanceCharacters } from "./motion.mjs";
 import { zoomAt, spriteFrame } from "./camera.mjs";
 const W = 960,

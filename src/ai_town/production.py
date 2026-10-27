@@ -34,6 +34,7 @@ class ProductionOperations:
             owner=work.owners[0],
             due_week=work.due_week,
         )
+        return wid
 
     def finish_step(self, event):
         work = self.world.work_items[event.target_id]
