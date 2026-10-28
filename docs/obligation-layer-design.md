@@ -885,7 +885,7 @@ A 与 B、C 的架构不同，所以这一阶段不能比较企业之间的结�
 
 ### 11.9 行业论坛与跨企业交谈实现记录
 
-实现 §7.5 的"行业论坛"协议，以及"自由交谈"中"不同企业之间只能在行业论坛期间场外交谈"一条。代码在 `org/forum.py`（`ForumOperations`，由内核调用），配置为 `Scenario.forum`（`ForumConfig`），默认关闭。启用时元数据记录 `forum_protocol_version`（`forum-v1`），续跑时校验；`schema_version` 不变。
+实现 §7.5 的"行业论坛"协议，以及"自由交谈"中"不同企业之间只能在行业论坛期间场外交谈"一条。代码在 `org/forum.py`（`ForumOperations`，由内核调用），配置为 `Scenario.forum`（`ForumConfig`），默认关闭。启用时元数据记录 `forum_protocol_version`（`forum-v2`；v1 的记录员说法不带说话者），续跑时校验；`schema_version` 不变。
 
 **设计选择（经用户确认）**
 

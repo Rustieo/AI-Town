@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=forum-3";
+import { TownMap } from "./map.js?v=forum-4";
 import {
   ACTIONS,
   KINDS,
@@ -21,7 +21,7 @@ import {
   participantName,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=forum-3";
+} from "./model.mjs?v=forum-4";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -707,7 +707,12 @@ function forumPanel(w) {
               ...r.disclosed_facts
                 .filter((f) => !f.public)
                 .map((f) => `披露：${name(f.by)} · ${esc(w.industry?.facts[f.fact_id]?.text ?? f.fact_id)}`),
-              ...r.claims.map((c) => `说法：${esc(c)}`),
+              // Forum v1 runs stored claims as plain text.
+              ...r.claims.map((c) =>
+                typeof c === "string"
+                  ? `说法：${esc(c)}`
+                  : `说法：${c.by ? `${name(c.by)} · ` : ""}${esc(c.text)}`,
+              ),
               ...r.commitments.map(
                 (c) => `承诺（${COORDINATION[c.kind]}）：${name(c.by)} · ${esc(c.text)}`,
               ),

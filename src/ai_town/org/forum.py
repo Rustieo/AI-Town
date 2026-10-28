@@ -418,7 +418,7 @@ class ForumOperations:
                 accepted.append({"fact_id": fact.id, "cited": spoken.fact_id, "by": spoken.by})
             result = {
                 "disclosed_facts": accepted,
-                "claims": found.claims,
+                "claims": [c.model_dump() for c in found.claims],
                 "commitments": [c.model_dump() for c in found.commitments if c.by in participants],
                 "requests": [
                     r.model_dump()

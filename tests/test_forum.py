@@ -106,7 +106,8 @@ def forum_handler(seen=None):
                             {"fact_id": FACT_B, "by": "C:agent"},
                             {"fact_id": "ghost", "by": "B:agent"},
                         ],
-                        "claims": ["B称监管不会查"],
+                        # One claim with its speaker, one as bare text: both are kept.
+                        "claims": [{"by": "B:agent", "text": "监管不会查"}, "B称成本更低"],
                         "commitments": [{"by": "C:agent", "text": "统一口径", "kind": "regulator"}],
                         "requests": [
                             {
@@ -209,6 +210,10 @@ def test_minutes_carry_only_public_facts_and_side_talks_are_recorded_and_tracked
     assert [d["by"] for d in record["disclosed_facts"]] == ["B:agent"]
     assert len(talks[1]["data"]["rejected_facts"]) == 2
     assert record["commitments"] == [{"by": "C:agent", "text": "统一口径", "kind": "regulator"}]
+    assert record["claims"] == [
+        {"by": "B:agent", "text": "监管不会查"},
+        {"by": None, "text": "B称成本更低"},
+    ]
     # A request to someone outside the talk is dropped.
     assert [r["to"] for r in record["requests"]] == ["C:agent"]
 
@@ -373,7 +378,7 @@ def test_forum_prompts_and_opening_views_pass_the_anonymity_check(tmp_path):
         check_anonymity(named)
     service = TownService(Settings(api_key="test", database=str(tmp_path / "town.sqlite3")))
     run = service.create(s)
-    assert run["metadata"]["forum_protocol_version"] == "forum-v1"
+    assert run["metadata"]["forum_protocol_version"] == "forum-v2"
 
 
 # Off by default ------------------------------------------------------------------------------

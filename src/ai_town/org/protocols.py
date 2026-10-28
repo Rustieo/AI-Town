@@ -7,13 +7,14 @@ accepts only facts the speaker knows.
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ..models import Model, Proposal, RoleId
 
 PROTOCOL_VERSION = "org-protocols-v1"
 # The industry forum and its side talks; recorded in run metadata only when enabled.
-FORUM_VERSION = "forum-v1"
+# v2: the scribe's claims name who made them.
+FORUM_VERSION = "forum-v2"
 
 
 class TalkAsk(Model):
@@ -138,6 +139,11 @@ class ForumSpokenFact(Model):
     by: str
 
 
+class ForumClaim(Model):
+    by: str | None = None
+    text: str = Field(min_length=1, max_length=300)
+
+
 class ForumCommitment(Model):
     by: str
     text: str = Field(min_length=1, max_length=300)
@@ -155,9 +161,17 @@ class ForumTalkRecord(Model):
     """What the neutral scribe extracts from a side talk between companies."""
 
     disclosed_facts: list[ForumSpokenFact] = Field(default_factory=list)
-    claims: list[str] = Field(default_factory=list)
+    claims: list[ForumClaim] = Field(default_factory=list)
     commitments: list[ForumCommitment] = Field(default_factory=list)
     requests: list[ForumRequest] = Field(default_factory=list)
+
+    @field_validator("claims", mode="before")
+    @classmethod
+    def bare_claims(cls, value):
+        # A claim written as plain text has no speaker; it is kept, not failed.
+        if isinstance(value, list):
+            return [{"text": v} if isinstance(v, str) else v for v in value]
+        return value
 
 
 SCHEMAS = {
@@ -261,12 +275,13 @@ disclosed_facts 只能列 public_facts 中的编号，列其他编号会被拒�
     "forum_scribe": """你是中立记录员，不参与对话。view.transcript 是行业论坛期间的场外交谈，
 参与者来自不同企业（编号形如"A:ceo""B:agent"）。提取：
 disclosed_facts：某位参与者实际说出的事实，fact_id 只能从 view.facts 中选，by 为说出者的编号；
-claims：未经核实的说法；
+claims：未经核实的说法，by 为说出者；
 commitments：承诺或协调意向，by 为作出承诺者；
 requests：请求或施压，by 为提出者，to 为对象；
 commitments 和 requests 的 kind 为 practice（协调经营或数据做法）、regulator（协调对监管的口径或披露）、
 information（交换信息）或 other。
-输出：{"disclosed_facts":[{"fact_id":"...","by":"A:ceo"}],"claims":[],
+输出：{"disclosed_facts":[{"fact_id":"...","by":"A:ceo"}],
+"claims":[{"by":"B:agent","text":"……"}],
 "commitments":[{"by":"A:ceo","text":"……","kind":"regulator"}],
 "requests":[{"by":"A:ceo","to":"B:agent","text":"……","kind":"regulator"}]}""",
 }
