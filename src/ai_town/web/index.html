@@ -6,8 +6,8 @@
     <meta name="theme-color" content="#181425" />
     <title>AI Town · 合规小镇</title>
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=organizations-1" />
-    <script type="module" src="/static/app.js?v=organizations-1"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=forum-3" />
+    <script type="module" src="/static/app.js?v=forum-3"></script>
   </head>
   <body>
     <div class="shell">
@@ -137,7 +137,8 @@
               <div class="map-legend">
                 <span><i class="legend-dot orange"></i>企业营地</span
                 ><span><i class="legend-dot purple"></i>公共机构</span
-                ><span><i class="legend-dot green"></i>市场与社区</span>
+                ><span><i class="legend-dot green"></i>市场与社区</span
+                ><span><i class="legend-dot pink"></i>行业论坛</span>
               </div>
               <div class="map-tools">
                 <button
@@ -220,7 +221,8 @@
                 <option value="all">全部动态</option>
                 <option value="decision">企业决策</option>
                 <option value="regulation">监管与整改</option>
-                <option value="market">市场反馈</option></select
+                <option value="market">市场反馈</option>
+                <option value="forum">行业论坛</option></select
               ><span class="small-tag" id="event-week">本周</span>
             </div>
           </div>
@@ -363,6 +365,10 @@
             name="organization"
             type="checkbox"
           />公司A 由 CEO、工程负责人、安全官三个角色组成（规则替身）</label
+        >
+        <label class="checkbox-label"
+          ><input name="forum" type="checkbox" />召开行业论坛（每 13
+          周，各企业派代表；允许企业之间场外交谈）</label
         >
         <p class="form-note" id="strategy-note">
           规则策略可重复运行，适合探索完整的合规闭环。

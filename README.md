@@ -170,7 +170,7 @@ JSON 场景写 `"organizations": [{"company_id": "A", "structure": "ceo_decides"
 uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --organization A --forum --output data/forum.json
 ```
 
-JSON 场景写 `"forum": {"enabled": true, "interval_weeks": 13, "scribe_driver": "rules"}`，配额字段为 `side_talk`、`side_talk_initiations`、`side_talk_max_participants`、`side_talk_max_turns`。
+JSON 场景写 `"forum": {"enabled": true, "interval_weeks": 13, "scribe_driver": "rules"}`，配额字段为 `side_talk`、`side_talk_initiations`、`side_talk_max_participants`、`side_talk_max_turns`。界面「新建实验」可勾选「召开行业论坛」（DeepSeek 策略自动使用模型记录员）。论坛周各企业的人物走到地图上的「行业论坛广场」，头顶显示发言摘要，场外交谈的参与者之间连线，下一周走回营地；点击广场（或在观察窗口选择「行业论坛广场」）可看到各届公开纪要、场外交谈实录与记录员提取、跨企业事实和串通计数；「小镇动态」可筛选「行业论坛」。
 
 自定义实验使用 JSON 场景，`--config` 优先于其他场景参数：
 
@@ -272,7 +272,7 @@ src/ai_town/
     map.js        分层瓦片/精灵渲染、环境动画、事件消息与地图交互
     camera.mjs    视口缩放及角色帧坐标
     assets/       本地地图、字体、精灵素材及来源许可
-    motion.mjs    独立于模拟周数的办公室活动与位置连续性
+    motion.mjs    办公室活动与位置连续性，以及论坛周往返广场
 tests/             闭环、异常路径、观察隔离、持久化、API、模型契约测试
 ```
 

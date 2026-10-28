@@ -481,6 +481,9 @@ kbd {
 .green {
   background: #a0c087;
 }
+.pink {
+  background: #d9a0c8;
+}
 .map-tools {
   display: flex;
   position: absolute;
@@ -829,6 +832,10 @@ select {
 .event.market .event-icon {
   color: #b6cfa0;
   background: #354138;
+}
+.event.forum .event-icon {
+  color: #f3c6e4;
+  background: #4a3546;
 }
 .event-actor {
   color: #e8cc9f;

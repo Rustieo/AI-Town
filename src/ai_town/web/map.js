@@ -1,6 +1,10 @@
-import { companyActivity, exchangesFor } from "./model.mjs?v=organizations-1";
-import { reconcileCharacters, advanceCharacters } from "./motion.mjs";
-import { zoomAt, spriteFrame } from "./camera.mjs";
+import {
+  companyActivity,
+  exchangesFor,
+  forumWeek,
+} from "./model.mjs?v=forum-3";
+import { reconcileCharacters, advanceCharacters } from "./motion.mjs?v=forum-3";
+import { zoomAt, spriteFrame } from "./camera.mjs?v=forum-3";
 const W = 960,
   H = 720;
 // Presentation landmarks on the upstream forest map; no spatial business semantics.
@@ -11,7 +15,10 @@ const buildings = [
   { x: 220, y: 320, w: 100, h: 65, name: "小镇监管局", type: "regulator" },
   { x: 760, y: 360, w: 130, h: 105, name: "居民市场", type: "market" },
   { x: 535, y: 315, w: 170, h: 145, name: "学习中心", type: "academy" },
+  { x: 290, y: 430, w: 100, h: 95, name: "行业论坛广场", type: "forum" },
 ];
+// Space between representatives standing at the plaza.
+const PLAZA_SPACING = 46;
 export class TownMap {
   constructor(canvas, onSelect, onStatus = () => {}) {
     this.canvas = canvas;
@@ -184,12 +191,27 @@ export class TownMap {
       b.id = group[0]?.profile.id;
     });
     this.buildings.slice(3).forEach((b) => (b.id = b.type));
+    // In a forum week each representative stands at the plaza (§7.11).
+    this.forum = forumWeek(world, events);
+    const plaza = this.buildings.find((b) => b.type === "forum");
+    const attending = companies
+      .map((c) => c.profile.id)
+      .filter((id) => this.forum.attendees.has(id));
+    const slot = (cid) => {
+      const i = attending.indexOf(cid);
+      if (i < 0) return null;
+      return {
+        x: plaza.x + plaza.w / 2 + (i - (attending.length - 1) / 2) * PLAZA_SPACING,
+        y: plaza.y + plaza.h - 22,
+      };
+    };
     this.characters = reconcileCharacters(
       this.characters,
       companies,
       this.buildings,
       (cid) => companyActivity(world, events, cid),
       resetScene,
+      slot,
     );
     if (changedWeek || resetScene) {
       this.flows = [];
@@ -404,7 +426,8 @@ export class TownMap {
         ctx.strokeRect(b.x - 9, b.y - 17, b.w + 18, b.h + 25);
         ctx.setLineDash([]);
       }
-      if (this.showLabels)
+      // In a forum week the plaza's banner replaces its name.
+      if (this.showLabels && !(b.type === "forum" && this.forum?.held))
         this.label(
           ctx,
           b.x + b.w / 2,
@@ -447,6 +470,62 @@ export class TownMap {
     for (const c of [...this.characters].sort((a, b) => a.y - b.y))
       this.person(ctx, c, c.id === this.selected);
     this.drawExchanges(ctx);
+    this.drawForum(ctx);
+  }
+  // Speech bubbles of the representatives who reached the plaza, and side-talk links;
+  // stacked above the plaza: banner, side talks, then one bubble per representative.
+  drawForum(ctx) {
+    const held = this.forum?.held;
+    if (!held || !this.showLabels) return;
+    const plaza = this.buildings.find((b) => b.type === "forum");
+    const x0 = plaza.x + plaza.w / 2,
+      base = plaza.y + plaza.h - 62,
+      row = 22;
+    const present = (cid) => {
+      const c = this.characters.find((x) => x.id === cid);
+      return c && Math.hypot(c.x - c.home.x, c.y - c.home.y) < 30 ? c : null;
+    };
+    const speeches = held.data.speeches.filter(
+      (s, i, all) => all.findIndex((t) => t.by === s.by) === i,
+    );
+    let y = base;
+    for (const speech of speeches) {
+      const c = present(speech.by.split(":")[0]);
+      if (!c) continue;
+      const text =
+        speech.statement.length > 9
+          ? speech.statement.slice(0, 8) + "…"
+          : speech.statement;
+      ctx.save();
+      ctx.strokeStyle = "#fff4d688";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(c.x, c.y - 30);
+      ctx.lineTo(c.x, y + 6);
+      ctx.stroke();
+      ctx.restore();
+      this.label(ctx, c.x, y, `“${text}”`, "#fff4d6", "#3a3048ee");
+      y -= row;
+    }
+    for (const talk of this.forum.talks) {
+      const people = talk.data.participants
+        .map((p) => present(p.split(":")[0]))
+        .filter(Boolean);
+      if (people.length < 2) continue;
+      ctx.save();
+      ctx.strokeStyle = "#d9a0c8";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      people.forEach((c, i) =>
+        i ? ctx.lineTo(c.x, c.y - 10) : ctx.moveTo(c.x, c.y - 10),
+      );
+      ctx.stroke();
+      ctx.restore();
+      this.label(ctx, x0, y, `场外交谈 · ${talk.data.topic}`, "#f3c6e4");
+      y -= row;
+    }
+    this.label(ctx, x0, y, `第 ${held.week} 周行业论坛`, "#f6d69c", "#47333eee");
   }
   label(ctx, x, y, text, color = "#f1ddbb", bg = "#292332ee") {
     // Keep labels readable when the whole map is fitted to a narrow viewport.

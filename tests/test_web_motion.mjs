@@ -98,3 +98,32 @@ test("only an explicit experiment change resets the scene", () => {
     assert.deepEqual(position(c), officeHome(offices[i], i)),
   );
 });
+
+test("a forum week sends representatives to the plaza and they walk back after it", () => {
+  const plaza = { x: 400, y: 600 };
+  let characters = reconcileCharacters([], companies, offices, activity);
+  const away = (id) => (id === "custom-b" ? null : plaza);
+  characters = reconcileCharacters(characters, companies, offices, activity, false, away);
+  assert.deepEqual(characters[0].home, plaza);
+  assert.deepEqual(characters[0].target, plaza);
+  assert.deepEqual(characters[1].home, officeHome(offices[1], 1));
+  // Same-week refreshes keep the trip going instead of restarting it.
+  advanceCharacters(characters, 1);
+  const midway = position(characters[0]);
+  characters = reconcileCharacters(characters, companies, offices, activity, false, away);
+  assert.deepEqual(position(characters[0]), midway);
+  for (let frame = 0; frame < 600; frame++) advanceCharacters(characters, 1 / 60);
+  assert.ok(Math.hypot(characters[0].x - plaza.x, characters[0].y - plaza.y) <= 12 + 1e-9);
+  // An exited company does not attend.
+  const exited = companies.map((c, i) => (i === 2 ? { ...c, active: false } : c));
+  const after = reconcileCharacters(characters, exited, offices, activity, false, away);
+  assert.notDeepEqual(after[2].home, plaza);
+  // The next week everyone heads home.
+  characters = reconcileCharacters(characters, companies, offices, activity);
+  for (let frame = 0; frame < 600; frame++) advanceCharacters(characters, 1 / 60);
+  characters.forEach((c, i) => {
+    const home = officeHome(offices[i], i);
+    assert.ok(Math.abs(c.x - home.x) <= 12 + 1e-9);
+    assert.ok(Math.abs(c.y - home.y) < 1e-6);
+  });
+});

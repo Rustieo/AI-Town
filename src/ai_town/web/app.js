@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=organizations-1";
+import { TownMap } from "./map.js?v=forum-3";
 import {
   ACTIONS,
   KINDS,
@@ -16,9 +16,12 @@ import {
   decisionSummary,
   whoKnows,
   ROLES,
+  COORDINATION,
+  forumHistory,
+  participantName,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=organizations-1";
+} from "./model.mjs?v=forum-3";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -460,7 +463,10 @@ function renderEntities() {
     .join("");
   $("entity-select").innerHTML =
     options +
-    '<option value="regulator">小镇监管局</option><option value="market">居民市场</option><option value="academy">学习中心</option>';
+    '<option value="regulator">小镇监管局</option><option value="market">居民市场</option><option value="academy">学习中心</option>' +
+    (state.run.config.forum?.enabled
+      ? '<option value="forum">行业论坛广场</option>'
+      : "");
   $("entity-select").value = state.selected;
 }
 function renderCompanies() {
@@ -611,6 +617,11 @@ function renderInstitution() {
     },
     market: { name: "居民市场", subtitle: "产品使用与公众反馈", icon: "▤" },
     academy: { name: "学习中心", subtitle: "从经历到组织能力", icon: "✧" },
+    forum: {
+      name: "行业论坛广场",
+      subtitle: "公开纪要与企业之间的场外交谈",
+      icon: "⌂",
+    },
   };
   const institution = institutions[kind];
   if (!institution) return;
@@ -649,8 +660,84 @@ function renderInstitution() {
             `<div class="detail-record"><strong>${esc(c.profile.name)}</strong><p>合规能力 ${percent(c.capability)} · 制度 v${c.policy_version}</p></div>`,
         )
         .join("");
+  if (kind === "forum") content = forumPanel(w);
   $("inspector-content").innerHTML =
     `<div class="entity-header"><span class="avatar">${institution.icon}</span><div><h3>${institution.name}</h3><p>${institution.subtitle}</p></div></div>${content}`;
+}
+// The forum as the researcher sees it: everything up to the shown week, side talks included.
+function forumPanel(w) {
+  const forum = state.run.config.forum;
+  if (!forum?.enabled)
+    return '<div class="thought">本实验没有启用行业论坛。新建实验时可勾选「召开行业论坛」。</div>';
+  const history = forumHistory(w, state.events),
+    name = (pid) => esc(participantName(pid, w));
+  const coordination = ["practice", "regulator"].reduce(
+    (n, k) =>
+      n + (history.counts.commitments[k] ?? 0) + (history.counts.requests[k] ?? 0),
+    0,
+  );
+  const tally = (group) =>
+    Object.entries(history.counts[group])
+      .map(([k, n]) => `${COORDINATION[k] ?? k} ${n}`)
+      .join(" · ") || "无";
+  let content = `<div class="thought">每 ${forum.interval_weeks ?? 13} 周召开一次，各企业派一名代表，监管不发言。纪要公开，只能引用公开报道；场外交谈只有参与者看得到，这里是研究者的全量视角。聊天本身不改变世界。</div><div class="detail-metrics"><div><span>已召开</span><strong>${history.forums.length}</strong></div><div><span>场外交谈</span><strong>${history.talks.length}</strong></div><div><span>跨企业事实</span><strong>${history.facts.length}</strong></div><div><span>协调承诺与请求</span><strong>${coordination}</strong></div></div><div class="detail-record"><small>承诺：${esc(tally("commitments"))}</small><small>请求：${esc(tally("requests"))}</small><small>被拒绝的非公开披露：${history.rejected}</small></div>`;
+  content += '<div class="detail-label">跨企业事实 · 谁从场外交谈得知</div>';
+  content +=
+    history.facts
+      .slice()
+      .reverse()
+      .map(
+        (f) =>
+          `<div class="detail-record">${esc(f.text)}<small>W${f.week} 首次披露 · ${f.learners.map((l) => `${esc(l.name)} W${l.week}`).join("、") || "无人得知"}</small></div>`,
+      )
+      .join("") || '<p class="quiet">还没有事实跨越企业。</p>';
+  content += '<div class="detail-label">场外交谈</div>';
+  content +=
+    history.talks
+      .slice(-10)
+      .reverse()
+      .map((e) => {
+        const d = e.data,
+          r = d.record;
+        const lines = d.transcript
+          .map((t) => `<small>${name(t.speaker)}：${esc(t.utterance)}</small>`)
+          .join("");
+        const extracted = r
+          ? [
+              ...r.disclosed_facts
+                .filter((f) => !f.public)
+                .map((f) => `披露：${name(f.by)} · ${esc(w.industry?.facts[f.fact_id]?.text ?? f.fact_id)}`),
+              ...r.claims.map((c) => `说法：${esc(c)}`),
+              ...r.commitments.map(
+                (c) => `承诺（${COORDINATION[c.kind]}）：${name(c.by)} · ${esc(c.text)}`,
+              ),
+              ...r.requests.map(
+                (q) =>
+                  `请求（${COORDINATION[q.kind]}）：${name(q.by)} → ${name(q.to)} · ${esc(q.text)}`,
+              ),
+            ]
+              .map((x) => `<div>${x}</div>`)
+              .join("") || "<div>记录员没有提取到内容</div>"
+          : "<div>记录员调用失败</div>";
+        return `<div class="detail-record"><div class="record-head"><strong>W${e.week} · ${esc(d.topic)}</strong><span>${d.participants.map(name).join("、")}</span></div>${lines}${extracted}</div>`;
+      })
+      .join("") || '<p class="quiet">还没有场外交谈。</p>';
+  content += '<div class="detail-label">公开纪要</div>';
+  content +=
+    history.forums
+      .slice(-6)
+      .reverse()
+      .map(
+        (e) =>
+          `<div class="detail-record"><div class="record-head"><strong>第 ${e.week} 周论坛</strong><span>${e.data.speeches.length} 次发言</span></div>${e.data.speeches
+            .map(
+              (sp) =>
+                `<small>${name(sp.by)}：${esc(sp.statement)}${sp.facts.length ? `（引用 ${sp.facts.length} 项公开事实）` : ""}</small>`,
+            )
+            .join("")}${e.data.rejected_facts.length ? `<div>拒绝 ${e.data.rejected_facts.length} 项非公开或未知披露</div>` : ""}</div>`,
+      )
+      .join("") || '<p class="quiet">第一届论坛还没有召开。</p>';
+  return content;
 }
 function renderEvents() {
   if (!state.world) return;
@@ -738,6 +825,15 @@ $("new-form").onsubmit = async (e) => {
       rule_pack: form.get("rule_pack") || null,
       // Multi-role company A with rule stand-ins; model roles are configured by JSON.
       organizations: form.has("organization") ? [{ company_id: "A" }] : [],
+      // Model representatives (deepseek companies) need the model scribe for side talks.
+      ...(form.has("forum")
+        ? {
+            forum: {
+              enabled: true,
+              scribe_driver: form.get("strategy") === "deepseek" ? "llm" : "rules",
+            },
+          }
+        : {}),
       governance: "off",
     });
     await loadRun(run.id);

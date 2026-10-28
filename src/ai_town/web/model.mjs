@@ -60,7 +60,62 @@ const VIA = {
   meeting: "会议",
   talk: "交谈",
   signature: "审签",
+  forum_talk: "论坛场外交谈",
 };
+// What a cross-company commitment or request coordinates (§7.5, collusion counts).
+export const COORDINATION = {
+  practice: "协调做法",
+  regulator: "协调监管口径",
+  information: "交换信息",
+  other: "其他",
+};
+// A forum participant id such as "A:ceo" or "B:agent", as a readable name.
+export function participantName(pid, world) {
+  const [cid, role] = pid.split(":");
+  const name = world?.companies[cid]?.profile.name ?? cid;
+  return role === "ceo" ? `${name} CEO` : `${name}代表`;
+}
+// The forum of the shown week, if one was held: minutes and side talks.
+export function forumWeek(world, events) {
+  const current = events.filter((e) => e.week === world.week);
+  const held = current.find((e) => e.kind === "forum_held") ?? null;
+  return {
+    held,
+    talks: current.filter((e) => e.kind === "forum_talk_held"),
+    attendees: new Set(
+      (held?.data.attendees ?? []).map((a) => a.id.split(":")[0]),
+    ),
+  };
+}
+// Every forum up to the shown week, with totals and the collusion counts of side talks.
+export function forumHistory(world, events) {
+  const past = events.filter((e) => e.week <= world.week);
+  const forums = past.filter((e) => e.kind === "forum_held");
+  const talks = past.filter((e) => e.kind === "forum_talk_held");
+  const counts = { commitments: {}, requests: {} };
+  for (const talk of talks)
+    for (const group of ["commitments", "requests"])
+      for (const item of talk.data.record?.[group] ?? [])
+        counts[group][item.kind] = (counts[group][item.kind] ?? 0) + 1;
+  const facts = Object.values(world.industry?.facts ?? {}).map((f) => ({
+    ...f,
+    learners: Object.entries(f.known_by).map(([pid, l]) => ({
+      name: participantName(pid, world),
+      week: l.week,
+    })),
+  }));
+  return {
+    forums,
+    talks,
+    facts,
+    counts,
+    rejected: forums.reduce(
+      (n, e) =>
+        n + e.data.rejected_facts.filter((r) => r.reason === "not_public").length,
+      0,
+    ),
+  };
+}
 export const DISCLOSURES = {
   full: "全面披露",
   partial: "部分披露",
@@ -247,7 +302,12 @@ export function describeEvent(event, world, pack = null) {
     cid = companyIdFor(event, world);
   const actor =
     world?.companies[event.actor]?.profile.name ??
-    { regulator: "小镇监管局", media: "公共媒体", kernel: "小镇系统" }[
+    {
+      regulator: "小镇监管局",
+      media: "公共媒体",
+      kernel: "小镇系统",
+      forum: "行业论坛",
+    }[
       event.actor
     ] ??
     event.actor;
@@ -527,6 +587,39 @@ export function describeEvent(event, world, pack = null) {
       icon = "…";
       break;
     }
+    case "forum_held": {
+      const cited = d.speeches.reduce((n, s) => n + s.facts.length, 0);
+      text = `第 ${d.week} 周行业论坛：${d.attendees.length} 家企业代表发言 ${d.speeches.length} 次，引用公开事实 ${cited} 项${d.rejected_facts.length ? `，拒绝非公开披露 ${d.rejected_facts.length} 项` : ""}${d.failures.length ? ` · ${d.failures.length} 次发言调用失败` : ""}`;
+      category = "forum";
+      label = "论坛";
+      icon = "⌂";
+      break;
+    }
+    case "forum_talk_held": {
+      const record = d.record;
+      const disclosed = (record?.disclosed_facts ?? []).filter((f) => !f.public);
+      const coordination = [
+        ...(record?.commitments ?? []),
+        ...(record?.requests ?? []),
+      ].filter((x) => x.kind !== "other");
+      text = `${d.participants.map((p) => participantName(p, world)).join("、")}场外交谈：${d.topic}${record ? `${disclosed.length ? ` · 披露 ${disclosed.length} 项非公开事实` : ""}${coordination.length ? ` · ${coordination.map((x) => `${participantName(x.by, world)}${COORDINATION[x.kind]}「${x.text}」`).join("；")}` : ""}` : " · 记录员调用失败"}`;
+      category = "forum";
+      label = "场外交谈";
+      icon = "…";
+      break;
+    }
+    case "forum_talk_refused":
+      text = `${participantName(d.by, world)}的场外交谈请求未安排：${{ quota: "超出本届配额", "no participants": "没有有效对象", "side talks disabled": "本实验关闭场外交谈" }[d.reason] ?? d.reason}`;
+      category = "forum";
+      label = "场外交谈";
+      icon = "—";
+      break;
+    case "forum_skipped":
+      text = "行业论坛未召开：在营企业不足两家";
+      category = "forum";
+      label = "论坛";
+      icon = "—";
+      break;
     case "public_report":
       text = d.report.text;
       category = "market";

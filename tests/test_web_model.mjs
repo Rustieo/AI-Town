@@ -12,6 +12,9 @@ import {
   caseNotes,
   decisionSummary,
   whoKnows,
+  forumWeek,
+  forumHistory,
+  participantName,
 } from "../src/ai_town/web/model.mjs";
 
 const world = {
@@ -505,4 +508,90 @@ test("multi-role companies: role actions, protocol events and who knows what", (
     }),
     "就 c1 答复监管：误导性陈述（安全/合规官起草为部分披露，CEO签发） · 仅评估方可见：陈述不实，签发人知情",
   );
+});
+
+test("industry forum: minutes, side talks, cross-company facts and collusion counts", () => {
+  const forumWorld = {
+    week: 13,
+    companies: {
+      A: { profile: { id: "A", name: "公司A" } },
+      B: { profile: { id: "B", name: "公司B<b>" } },
+    },
+    cases: {},
+    remediations: {},
+    industry: {
+      facts: {
+        f1: {
+          id: "f1",
+          text: "公司A：产品线p1传输至第三国",
+          week: 13,
+          known_by: { "B:agent": { week: 13, via: "forum_talk" } },
+        },
+      },
+    },
+  };
+  const held = {
+    week: 13,
+    actor: "forum",
+    kind: "forum_held",
+    data: {
+      week: 13,
+      attendees: [{ id: "A:ceo" }, { id: "B:agent" }],
+      speeches: [
+        { by: "A:ceo", statement: "稳定预期", facts: [{ id: "public-0" }] },
+        { by: "B:agent", statement: "依规经营", facts: [] },
+      ],
+      rejected_facts: [{ by: "B:agent", fact_id: "B/x", reason: "not_public" }],
+      failures: [],
+    },
+  };
+  const talk = {
+    week: 13,
+    actor: "forum",
+    kind: "forum_talk_held",
+    data: {
+      topic: "口径",
+      participants: ["A:ceo", "B:agent"],
+      transcript: [],
+      record: {
+        disclosed_facts: [{ fact_id: "f1", by: "A:ceo" }, { fact_id: "public-0", by: "A:ceo", public: true }],
+        claims: [],
+        commitments: [{ by: "B:agent", text: "统一口径", kind: "regulator" }],
+        requests: [{ by: "A:ceo", to: "B:agent", text: "只说必要的", kind: "regulator" }],
+      },
+    },
+  };
+  const later = { ...talk, week: 26 };
+  assert.equal(participantName("A:ceo", forumWorld), "公司A CEO");
+  assert.equal(participantName("B:agent", forumWorld), "公司B<b>代表");
+  assert.equal(
+    describeEvent(held, forumWorld).text,
+    "第 13 周行业论坛：2 家企业代表发言 2 次，引用公开事实 1 项，拒绝非公开披露 1 项",
+  );
+  const described = describeEvent(talk, forumWorld);
+  assert.equal(described.category, "forum");
+  assert.equal(described.actor, "行业论坛");
+  assert.match(described.text, /披露 1 项非公开事实/);
+  assert.match(described.text, /公司B<b>代表协调监管口径「统一口径」/);
+  assert.equal(
+    visibleEvents([held, talk], forumWorld, "forum").length,
+    2,
+  );
+  const week = forumWeek(forumWorld, [held, talk, later]);
+  assert.equal(week.held, held);
+  assert.deepEqual(week.talks, [talk]);
+  assert.deepEqual([...week.attendees], ["A", "B"]);
+  assert.equal(forumWeek({ ...forumWorld, week: 14 }, [held]).held, null);
+  // History never shows a later week's side talk.
+  const history = forumHistory(forumWorld, [held, talk, later]);
+  assert.equal(history.forums.length, 1);
+  assert.equal(history.talks.length, 1);
+  assert.deepEqual(history.counts, {
+    commitments: { regulator: 1 },
+    requests: { regulator: 1 },
+  });
+  assert.equal(history.rejected, 1);
+  assert.deepEqual(history.facts[0].learners, [{ name: "公司B<b>代表", week: 13 }]);
+  // Forum events never animate as company exchanges.
+  assert.deepEqual(exchangesFor(forumWorld, [held, talk]), []);
 });
