@@ -310,8 +310,8 @@ def test_utility_strategy_through_the_service(tmp_path):
     assert all("sanctions_to_savings" in c for c in result["metrics"]["companies"])
 
 
-def test_prompt_v3_and_the_audit_of_cited_obligations():
-    assert PROMPT_VERSION == "company-decision-v3"
+def test_prompt_v4_and_the_audit_of_cited_obligations():
+    assert PROMPT_VERSION == "company-decision-v4"
     for term in ("objectives", "sanction_weight", "enforcement_record", "R-46", "case_summary"):
         assert term in SYSTEM_PROMPT, term
     sent = []

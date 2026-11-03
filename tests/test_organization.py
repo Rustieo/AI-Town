@@ -25,6 +25,7 @@ from ai_town.observations import company_observation
 from ai_town.org.drivers import ModelRoleDriver, make_drivers
 from ai_town.org.roles import requirement
 from ai_town.org.validity import validity_report
+from ai_town.prompts import DECISION_GUIDANCE
 from ai_town.rulepack import load_pack
 from ai_town.service import TownService
 from ai_town.settings import Settings
@@ -504,6 +505,21 @@ def test_model_roles_are_validated_audited_and_counted():
     assert len(seen) == 1
 
 
+@pytest.mark.parametrize("protocol", ["turn", "forum_speech", "scribe", "forum_scribe"])
+def test_decision_guidance_reaches_actors_but_not_neutral_scribes(protocol):
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return reply({"statement": "交流方法"} if protocol == "forum_speech" else {})
+
+    driver = ModelRoleDriver(Settings(api_key="test"), httpx.MockTransport(handler))
+    output = driver.act(model_org().role("ceo"), protocol, {}, town())
+    assert not output.audit["technical_failure"]
+    system = seen[0]["messages"][0]["content"]
+    assert (DECISION_GUIDANCE in system) == (protocol in {"turn", "forum_speech"})
+
+
 def test_invalid_model_output_is_retried_then_recorded_as_a_failure():
     def handler(request):
         return reply({"proposal": {"action": "fly", "reason": "x"}})
@@ -578,7 +594,7 @@ def test_rule_organization_runs_through_the_service_and_exports_traceable_knowle
         )
     )
     meta = run["metadata"]
-    assert meta["role_protocol_version"] == "org-protocols-v1"
+    assert meta["role_protocol_version"] == "org-protocols-v2"
     assert meta["role_validity"]["known_answer"]["passed"]
     service.advance(run["id"], 40)
     exported = service.export(run["id"])

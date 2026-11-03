@@ -1,16 +1,19 @@
 """Web tool protocol, isolation, limits and disabled compatibility."""
 
 import json
+import sqlite3
 from dataclasses import replace
 
 import httpx
 import pytest
 from test_llm import answer, opening_observation
 
-from ai_town.agents import DeepSeekAgent, RuleAgent
+from ai_town.agents import SYSTEM_PROMPT, DeepSeekAgent, RuleAgent
+from ai_town.encoding import encode
 from ai_town.kernel import Kernel
-from ai_town.llm import BudgetExceeded, Tally, WebSession, public_url
+from ai_town.llm import WEB_TOOLS, BudgetExceeded, Tally, WebSession, public_url
 from ai_town.models import Scenario
+from ai_town.prompts import WEB_TOOL_GUIDANCE
 from ai_town.settings import Settings
 
 
@@ -97,6 +100,14 @@ def test_disabled_request_and_rules_world_are_identical():
     for config in [base, replace(base, web_search=False)]:
         DeepSeekAgent(config, httpx.MockTransport(handle)).decide(opening_observation())
     assert bodies[0] == bodies[1] and "tools" not in bodies[0]
+    assert bodies[0] == {
+        "model": base.model,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": encode(opening_observation())},
+        ],
+    }
     worlds = []
     for enabled in [False, True]:
         k = Kernel(Scenario(strategy="rules", weeks=10, seed=42))
@@ -104,6 +115,52 @@ def test_disabled_request_and_rules_world_are_identical():
             k.tick(RuleAgent())
         worlds.append(k.world.model_dump())
     assert worlds[0] == worlds[1]
+
+
+def test_web_guidance_only_changes_system_and_tool_instructions():
+    bodies = []
+
+    def handle(request):
+        bodies.append(json.loads(request.content))
+        return answer()
+
+    observation = opening_observation()
+    for enabled in [False, True]:
+        DeepSeekAgent(
+            Settings(api_key="test", web_search=enabled), httpx.MockTransport(handle)
+        ).decide(observation)
+    disabled, enabled = bodies
+    assert enabled["messages"][0]["content"] == SYSTEM_PROMPT + WEB_TOOL_GUIDANCE
+    assert enabled["messages"][1:] == disabled["messages"][1:]
+    assert enabled["tools"] == WEB_TOOLS
+    assert enabled["tool_choice"] == "auto"
+    assert "response_format" not in enabled
+
+
+@pytest.mark.parametrize("web_enabled", [False, True])
+@pytest.mark.parametrize(
+    "previous_version", ["deepseek-request-v5-web-auto", "deepseek-request-v6-web-evidence"]
+)
+def test_previous_web_prompt_runs_remain_readable_but_cannot_advance(
+    tmp_path, web_enabled, previous_version
+):
+    from ai_town.service import TownService
+    from ai_town.storage import ConflictError
+
+    def no_network(request):
+        pytest.fail("old request versions must be rejected before network access")
+
+    service = TownService(
+        Settings(database=str(tmp_path / "test.sqlite3"), api_key="test", web_search=web_enabled),
+        httpx.MockTransport(no_network),
+    )
+    run = service.create(Scenario(strategy="deepseek"))
+    metadata = {**run["metadata"], "model_request": previous_version}
+    with sqlite3.connect(service.store.path) as db:
+        db.execute("UPDATE runs SET metadata=? WHERE id=?", (json.dumps(metadata), run["id"]))
+    assert service.export(run["id"])["run"]["metadata"] == metadata
+    with pytest.raises(ConflictError, match="model_request"):
+        service.advance(run["id"], 1)
 
 
 def test_failure_budget_and_tool_cap():

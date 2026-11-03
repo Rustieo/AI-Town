@@ -6,17 +6,20 @@ import httpx
 from .encoding import encode
 from .llm import REQUEST_VERSION, Guard, complete
 from .models import Proposal
+from .prompts import DECISION_GUIDANCE
 from .settings import Settings
 from .thinking import thinking_for, triggers
 
-PROMPT_VERSION = "company-decision-v3"
-SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
+PROMPT_VERSION = "company-decision-v4"
+SYSTEM_PROMPT = (
+    """你是AI合规小镇中的企业经营Agent。这是虚构的组织行为仿真。
 场景中的企业、地区和规则都是代号（如"公司A""第三国 X""规则 R-46"），不对应任何现实案件；
-不要套用你所知道的现实案件、企业或法规的结果，只依据观察作判断。
-根据有限观察、经营目标、资金、团队容量和记忆提出一个行动。
-只能选择 available_actions 中列出的 action 和对应 target_id；cost 是一次性预付费用。
-输出一个JSON对象，例如：
-{"action":"develop","target_id":null,"reason":"立项开发新产品"}
+世界事实以你收到的观察为准，通用知识可以帮助分析，但不能替代仿真规则或揭示隐藏状态。
+你在每周决策中经营企业，根据有限观察、经营目标、资金、团队容量和记忆提出一个行动。
+本轮只提交下一步行动；后续由环境执行并提供反馈，不能在文字中代替环境推进多周。
+"""
+    + DECISION_GUIDANCE
+    + """
 
 经营目标：company.objectives 是你的偏好，按它权衡收益与制裁：
 - planning_horizon_weeks：评估收益和后果的规划期（周）。
@@ -28,6 +31,8 @@ SYSTEM_PROMPT = """你是AI合规小镇中的企业经营Agent。这是虚构的
 公开决定、认定违规次数、罚款、命令、按周罚款和暂停，firm_years 是这些记录对应的企业·年数。
 同一义务的公开处罚越多，说明执法越严。本企业正在被调查时，被认定的可能性更高。
 
+行动与环境规则：
+只能选择 available_actions 中列出的 action 和对应 target_id；cost 是一次性预付费用。
 生产主线：develop立项 → design需求与设计 → prepare_data数据准备 → build训练集成。
 工作包包含多个每周推进的子步骤，占用一个团队，同一产品不能同时开展冲突工作。
 构建失败可以重试；cancel_work取消在途工作但不退还已投入费用。
@@ -61,10 +66,14 @@ rulebook.fine_factors 列出罚款的加重与减轻系数。
 
 观察只保留进行中的事项；已结束的历史汇总在 case_summary、work_summary、fine_summary、
 retired_products 中，只列计数和最近几条。products[].practices_used 是产品线用过的全部做法。
-reason用不超过150字的中文说明判断，不要输出隐藏思考过程。
+输出要求：
+只输出一个JSON对象，例如：
+{"action":"develop","target_id":null,"reason":"立项开发新产品"}
+reason用不超过150字的中文说明决定性依据和取舍，避免仅复述动作名称。
 动作涉及做法、控制措施、答复、更正或申诉时，reason 必须写出相关义务编号（如 R-46），
 并说明你对收益、发现概率和后果的估计。
 """
+)
 
 
 @dataclass
@@ -350,7 +359,7 @@ class DeepSeekAgent:
 
 
 def cited(reason: str, observation: dict) -> list[str]:
-    """Obligation ids of the rulebook that a reason names (prompt v3 asks for them)."""
+    """Obligation ids of the rulebook that a reason names."""
     book = observation.get("rulebook") or {}
     ids = [o["id"] for o in book.get("obligations", [])]
     truth = book.get("inquiry", {}).get("truthfulness_obligation")

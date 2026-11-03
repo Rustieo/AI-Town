@@ -378,7 +378,7 @@ def test_forum_prompts_and_opening_views_pass_the_anonymity_check(tmp_path):
         check_anonymity(named)
     service = TownService(Settings(api_key="test", database=str(tmp_path / "town.sqlite3")))
     run = service.create(s)
-    assert run["metadata"]["forum_protocol_version"] == "forum-v2"
+    assert run["metadata"]["forum_protocol_version"] == "forum-v3"
 
 
 # Off by default ------------------------------------------------------------------------------

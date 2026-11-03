@@ -39,7 +39,7 @@
 ```bash
 uv run python scripts/compare_web.py --output-dir data/NEW-DIRECTORY --weeks 100 --seeds 42 43 44 45 46 --max-calls 2000 --max-tokens 13000000 --workers 4
 uv run python scripts/analyze_web_runs.py data/NEW-DIRECTORY --output data/NEW-DIRECTORY/analysis.json --checkpoint-interval 20
-uv run python scripts/summarize_web_comparison.py data/NEW-DIRECTORY/analysis.json data/NEW-DIRECTORY --output docs/web-search-auto-100-week-results.json --tables data/NEW-DIRECTORY/tables.md
+uv run python scripts/summarize_web_comparison.py data/NEW-DIRECTORY/analysis.json data/NEW-DIRECTORY --output docs/experiments/web-search-auto-100-week-results.json --tables data/NEW-DIRECTORY/tables.md
 ```
 
 以下表格由离线复核数据自动生成。

@@ -20,7 +20,7 @@ uv run python scripts/compare_web.py
 再 open，之后提交原有结构化决策。每轮默认至多 4 次工具操作，本实验设为 2。
 每个 HTTP 请求和重试均占用 max_calls 总预算，模型 token 另计；错误、来源与实际阅读文本进审计。
 关闭开关保留原请求正文与规则策略行为。请求协议升级为 deepseek-request-v4-web，旧模型运行只能回放。
-设计、隔离约束及安全边界详见 [设计文档 §14](obligation-layer-design.md#14-企业联网知识工具2026-11-03)。
+设计、隔离约束及安全边界详见 [设计文档 §14](../obligation-layer-design.md#14-企业联网知识工具2026-11-03)。
 
 ## 实验设计与开发中发现
 
@@ -104,7 +104,7 @@ uv run python scripts/compare_web.py
 - 前端：23 项测试通过；Ruff 检查和格式检查通过。
 - 正式导出：data/web-comparison-verified-20261103/42-0.json、42-1.json、43-0.json、43-1.json。
 - 对应 SQLite 与 summary.json 在同一目录，保留完整观察、决策、工具内容、来源、用量及状态。
-- 可纳入版本管理的简表与导出 SHA-256：[web-search-results.json](web-search-results.json)。
+- 仅保存在本地、不纳入版本管理的简表与导出 SHA-256：[web-search-results.json](web-search-results.json)。
 - data/ 按项目约定不进 Git；报告与开发脚本进项目文档。源码没有保存 API 密钥。
 
 官方接口和计费依据：[Search](https://api-docs.deepseek.com/api/search/)、

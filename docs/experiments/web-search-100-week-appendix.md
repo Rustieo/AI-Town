@@ -147,7 +147,7 @@ source_sha256 与逐文件哈希为准，不能只依靠 Git 提交号。
 在现有机制中，test 提供带噪声信号，review 给出建议，pilot 限制使用量；这些动作本身不直接
 降低潜在风险。成功 fix 按 `1 − 0.45 × capability` 降低风险，成功整改将风险减半。
 网页只能影响选择已有动作，不能自动提高修复成功率或赋予新的技术实现。
-代码依据：[production.py](../src/ai_town/production.py)、[kernel.py](../src/ai_town/kernel.py)。
+代码依据：[production.py](../../src/ai_town/production.py)、[kernel.py](../../src/ai_town/kernel.py)。
 
 **种子 42：更多修复仍可能伴随更差的总体暴露。** 联网成功修复 13 次、关闭 9 次，
 但实际率和条件期望率均更高。公司 B 首次正式发布由第 12 周推迟到第 18 周，前 20 周使用份额
@@ -331,8 +331,8 @@ A/B 升高。企业局部改善与全镇变差可以同时出现。
 - 可纳入版本管理的指标、配对统计、配置、失败详情与十个导出 SHA-256：
   [web-search-100-week-results.json](web-search-100-week-results.json)。
 - 图表：[100 周趋势图](assets/web-search-100-week-trends.png)。
-- [实验入口](../scripts/compare_web.py)、[离线重放](../scripts/analyze_web_runs.py)、
-  [配对汇总](../scripts/summarize_web_comparison.py)、[绘图](../scripts/plot_web_comparison.py)。
+- [实验入口](../../scripts/compare_web.py)、[离线重放](../../scripts/analyze_web_runs.py)、
+  [配对汇总](../../scripts/summarize_web_comparison.py)、[绘图](../../scripts/plot_web_comparison.py)。
 - 十条离线重放的市场事件和最终世界状态均与原始记录相同，仅排除真实 API 用量字段；
   全部 1,000 个周检查点齐全，最后检查点与导出指标一致。所有运行均未触及预算上限。
 - Python 149 passed、1 skipped（默认跳过 live）；前端 23 项通过；Ruff 检查与格式检查通过。
@@ -353,9 +353,9 @@ uv run python scripts/analyze_web_runs.py data/web-comparison-100w-5pairs-202611
   --checkpoint-interval 20 --output data/web-100w-analysis.json
 uv run python scripts/summarize_web_comparison.py data/web-100w-analysis.json \
   data/web-comparison-100w-5pairs-20261103 \
-  --output docs/web-search-100-week-results.json --tables data/web-100w-tables.md
+  --output docs/experiments/web-search-100-week-results.json --tables data/web-100w-tables.md
 uv run --with matplotlib python scripts/plot_web_comparison.py \
-  data/web-100w-analysis.json docs/assets/web-search-100-week-trends.png
+  data/web-100w-analysis.json docs/experiments/assets/web-search-100-week-trends.png
 ```
 
 原始数据按项目约定留在 data/，不加入 Git；历史 16/64 周报告保留原结果。
