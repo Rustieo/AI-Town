@@ -79,6 +79,10 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 
 ## 模型调用
 
+可选联网工具默认关闭。设置 `AI_TOWN_WEB_SEARCH=1`（服务端与命令行均适用）.
+启用后先由模型生成 `search` 查询，有结果且额度允许时选择来源 `open` 阅读，。
+
+
 DeepSeek 使用官方 Chat Completions + JSON Output，输出经 Pydantic 校验。单一 Agent、模型角色、论坛代表和记录员共用 `llm.py` 的同一个客户端。配置见 [`.env.example`](.env.example)。
 
 - **采样**：不发送 temperature；`max_tokens` 和思考开关只在配置时发送。`DEEPSEEK_THINKING=situational` 时只在需要的情境开启思考（未答复的问询、申诉期、执行中的命令、近期立案或处罚、定期战略复盘等，见 `thinking.py`）。

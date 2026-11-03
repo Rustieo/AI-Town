@@ -1,5 +1,6 @@
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from .models import Scenario, default_roles
@@ -14,6 +15,12 @@ def main():
     serve.add_argument("--port", type=int, default=8000)
     run = commands.add_parser("run", help="Create and complete a simulation")
     run.add_argument("--strategy", choices=["rules", "utility", "deepseek"], default="deepseek")
+    run.add_argument(
+        "--web-search",
+        action="store_true",
+        default=None,
+        help="启用 DeepSeek search/open 联网工具（产生真实费用）",
+    )
     run.add_argument("--weeks", type=int, default=16)
     run.add_argument("--seed", type=int, default=42)
     run.add_argument("--decision-interval", type=int, default=4)
@@ -41,7 +48,7 @@ def main():
     run.add_argument(
         "--max-calls",
         type=int,
-        help="Model call budget (agent and roles); exceeding it voids the run",
+        help="模型及联网 HTTP 请求总预算（含重试）；超额使运行无效",
     )
     run.add_argument("--max-model-tokens", type=int, help="Model token budget, likewise")
     run.add_argument("--config", type=Path, help="JSON scenario; overrides scenario CLI flags")
@@ -98,7 +105,10 @@ def main():
         save(report)
         print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
         return
-    service = TownService(Settings.from_env())
+    settings = Settings.from_env()
+    if args.command == "run" and args.web_search:
+        settings = replace(settings, web_search=True)
+    service = TownService(settings)
     if args.command == "validity":
         from .org.drivers import make_drivers
         from .org.validity import validity_report

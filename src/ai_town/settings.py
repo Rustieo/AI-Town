@@ -31,12 +31,21 @@ class Settings:
     # Transport retries (timeouts, 429, 5xx) and the first backoff in seconds, doubling.
     retries: int = 4
     backoff: float = 2.0
+    web_search: bool = False
+    web_max_calls: int = 4
+    web_content_chars: int = 12000
     database: str = "data/town.sqlite3"
+
+    def __post_init__(self):
+        if not 1 <= self.web_max_calls <= 20 or not 100 <= self.web_content_chars <= 50000:
+            raise ValueError("invalid web tool limits")
 
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
         return cls(
+            web_search=os.getenv("AI_TOWN_WEB_SEARCH", "0") == "1",
+            web_max_calls=int(os.getenv("AI_TOWN_WEB_MAX_CALLS", "4")),
             api_key=os.getenv("DEEPSEEK_API_KEY", ""),
             base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
             model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),

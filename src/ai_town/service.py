@@ -197,7 +197,14 @@ class TownService:
             current = request_settings(self.settings)
             changed = {
                 k: (run["metadata"].get(k), current[k])
-                for k in ("model_request", "model_thinking", "model_max_tokens")
+                for k in (
+                    "model_request",
+                    "model_thinking",
+                    "model_max_tokens",
+                    "web_search",
+                    "web_max_calls",
+                    "web_content_chars",
+                )
                 if run["metadata"].get(k) != current[k]
             }
             if models and changed:
