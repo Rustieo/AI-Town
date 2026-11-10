@@ -40,6 +40,8 @@ uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --
 uv run ai-town run --strategy deepseek --weeks 8 --decision-interval 2 --max-calls 100 --output data/deepseek.json
 # 公司A 由三个角色组成，并召开行业论坛
 uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --organization A --forum --output data/forum.json
+# 每次使用成本 0.13（算力与审核），利润率接近现实
+uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --usage-cost 0.13 --output data/usage.json
 # 加入随机事件（外部冲击），--shock-intensity 调整发生概率
 uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --shocks --output data/shocks.json
 # 自定义 JSON 场景（优先于其他场景参数）、导出、角色效度检验
@@ -79,6 +81,8 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 **多角色组织（M5，§7、§11.8）**：CEO、工程负责人、安全/合规官，各有目标、考核、性格和权限，信息按角色分隔。内核登记关键事实并追踪“谁何时通过什么得知”，只接受发送者确实知道的披露。协议包括汇报、上报、会议、审批、监管问询和自由交谈；不实陈述按知情情况分为故意、仅起草人知情和信息断层。角色由规则替身或模型驱动。
 
 **行业论坛（§7.5、§11.9）**：默认关闭。每 13 周各企业派一名代表公开发言（只能引用公开事实），并可发起跨企业场外交谈。中立记录员提取披露的事实、带说话者的说法、承诺与请求（按协调做法、协调监管口径、交换信息分类）；跨企业事实登记为 `IndustryFact`。`metrics.forum` 给出届数、知识传播和串通计数，只计数，不判断承诺是否兑现。协议版本 `forum-v2`（v1 的记录员说法不带说话者，第一次 DeepSeek 260 周试运行中 47 段交谈有 22 段因此记录失败，见 §11.9）。
+
+**用量成本（§11.11）**：默认关闭。`market.usage_cost` 是服务每次使用的成本（算力、按次审核），每次收入为 `market.revenue_per_use`（默认 0.4）。不设时每次使用没有边际成本，企业 260 周后的净利率为 30–52%；按试运行，设为 0.13 时大多数企业的净利率落在 10–20%，做法节省和罚款都与利润同一量级。企业在观察中看到自己的单位经济，`utility` 按毛利给用户估价（`utility-v2`）。
 
 **随机事件（外部冲击，§11.10）**：默认关闭。`shock_catalogs/shocks-v1` 有 8 类事件：需求低迷与回暖、上游供应商 S 调价、新型诱导手法流传、监管专项整治（一半是传闻）、核心工程师离职（只有当事企业知道，组织里只有工程负责人）、媒体调查报道、正面报道。是否发生只由种子、周、模板和槽位（全行业或每家企业）决定，与企业决策无关，所以同一种子下不同策略、开关两组遇到的冲击相同，可以配对比较；`script` 可以在指定周注入指定事件做对照实验。效果是带期限的修正项（需求、损害概率、主动调查与举报概率、调查容量、每周成本），声誉和能力在开始时一次性改变。企业只看到标题和文案；真假、实际数值只有评估方知道。规则策略和 `utility` 不感知冲击。`metrics.shocks` 给出事件数、各企业的额外成本和冲击后的行动计数。
 

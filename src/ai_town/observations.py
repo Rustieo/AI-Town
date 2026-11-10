@@ -364,6 +364,20 @@ def company_observation(
         "enforcement_record": enforcement_record(world),
         "memories": retrieve(company),
     }
+    if world.usage is not None:
+        # The firm knows its own unit economics (§11.11).
+        usage = world.usage
+        observation["company"]["unit_economics"] = {
+            "revenue_per_use": usage.revenue_per_use,
+            "cost_per_use": usage.cost_per_use,
+            "weekly_usage_cost": round(
+                observation["company"]["weekly_revenue"]
+                * usage.cost_per_use
+                / usage.revenue_per_use,
+                2,
+            ),
+            "usage_costs": round(usage.paid.get(company_id, 0), 2),
+        }
     if world.shocks is not None:
         # Titles and texts only: whether a shock is real and its values are evaluator data.
         observation["external_events"] = visible_shocks(world, company_id)

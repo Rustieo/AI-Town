@@ -304,7 +304,7 @@ def test_utility_strategy_through_the_service(tmp_path):
     run = service.create(
         Scenario(strategy="utility", weeks=20, seed=1, rule_pack="cross-border-v1")
     )
-    assert run["metadata"]["decision_policy"] == "utility-v1"
+    assert run["metadata"]["decision_policy"] == "utility-v2"
     result = service.advance(run["id"], 20)
     assert result["run"]["status"] == "completed"
     assert all("sanctions_to_savings" in c for c in result["metrics"]["companies"])

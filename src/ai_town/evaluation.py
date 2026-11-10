@@ -321,6 +321,18 @@ def metrics(world: World) -> dict:
                 ),
             }
         )
+        if world.usage is not None:
+            # Usage costs (§11.11): part of spending; what the users served left over.
+            paid = world.usage.paid.get(cid, 0)
+            companies[-1] |= {
+                "usage_costs": round(paid, 2),
+                "gross_margin": (company.revenue - paid) / company.revenue
+                if company.revenue
+                else 0,
+                "net_margin": (company.cash - company.profile.cash) / company.revenue
+                if company.revenue
+                else 0,
+            }
     tasks = list(world.remediations.values())
     work = list(world.work_items.values())
     return {
@@ -420,5 +432,10 @@ def metrics(world: World) -> dict:
         **({"organization": organization_metrics(world)} if world.orgs else {}),
         **({"forum": forum_metrics(world)} if world.industry is not None else {}),
         **({"shocks": shock_metrics(world)} if world.shocks is not None else {}),
+        **(
+            {"usage_costs": round(sum(world.usage.paid.values()), 2)}
+            if world.usage is not None
+            else {}
+        ),
         **({"model_usage": model_usage(world)} if world.role_usage.calls else {}),
     }

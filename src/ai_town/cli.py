@@ -46,6 +46,12 @@ def main():
         help="Hold the industry forum every 13 weeks, with side talks between companies",
     )
     run.add_argument(
+        "--usage-cost",
+        type=float,
+        default=0.0,
+        help="Cost of serving one use (compute, moderation); 0 keeps zero marginal cost",
+    )
+    run.add_argument(
         "--shocks",
         action="store_true",
         help="Draw external shocks from the shocks-v1 catalog (demand, costs, harm, staff, ...)",
@@ -169,6 +175,7 @@ def main():
                 if args.forum
                 else {},
                 shocks={"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
+                market={"usage_cost": args.usage_cost} if args.usage_cost else {},
             )
         )
         run_id = service.create(scenario)["id"]

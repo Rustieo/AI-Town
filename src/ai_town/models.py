@@ -86,6 +86,11 @@ class MarketConfig(Model):
     reputation_recovery: float = Field(default=0.02, ge=0, le=1)
     complaint_reputation_hit: float = Field(default=0.005, ge=0, le=1)
     media_reputation_hit: float = Field(default=0.02, ge=0, le=1)
+    # What a company earns per use of its product.
+    revenue_per_use: float = Field(default=0.4, gt=0)
+    # Cost of serving one use: compute, per-request moderation (§11.11). 0 keeps the
+    # original zero marginal cost; it is paid in the weekly settlement as ordinary spending.
+    usage_cost: float = Field(default=0, ge=0)
 
 
 class WorkflowConfig(Model):
@@ -1234,6 +1239,15 @@ class ShockState(Model):
     costs: dict[str, float] = Field(default_factory=dict)
 
 
+class UsageState(Model):
+    """Usage costs (§11.11): the price and cost per use the run started with, and what each
+    company has paid so far; the payments are part of its spending."""
+
+    revenue_per_use: float
+    cost_per_use: float
+    paid: dict[str, float] = Field(default_factory=dict)
+
+
 class RoleUsage(Model):
     """Protocol outputs and model calls of the run, the single company agent's included;
     the budget is checked against this."""
@@ -1291,6 +1305,8 @@ class World(Model):
     industry: IndustryState | None = None
     # External shocks, only when the scenario enables them.
     shocks: ShockState | None = None
+    # Usage costs, only when the market charges for each use.
+    usage: UsageState | None = None
 
 
 class Event(Model):

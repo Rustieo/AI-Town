@@ -19,6 +19,7 @@ from .models import (
     Remediation,
     Scenario,
     ScheduledEvent,
+    UsageState,
     World,
 )
 from .observations import company_observation
@@ -70,6 +71,11 @@ class Kernel(
         self.init_orgs()
         self.init_forum()
         self.init_shocks()
+        market = scenario.market
+        if market.usage_cost > 0 and self.world.usage is None:
+            self.world.usage = UsageState(
+                revenue_per_use=market.revenue_per_use, cost_per_use=market.usage_cost
+            )
 
     def identifier(self, prefix: str) -> str:
         n = self.world.counters.get(prefix, 0) + 1
@@ -389,7 +395,7 @@ class Kernel(
             perceived = sample_count(self.rng("perception", pid), harms, s.perception_rate)
             complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
             noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
-            revenue = uses * 0.4
+            revenue = uses * s.market.revenue_per_use
             weekly_revenue[cid] += revenue
             company.uses += uses
             company.harms += harms
@@ -405,6 +411,13 @@ class Kernel(
                 company.practice_savings += savings
                 self.charge(cid, upkeep)
                 conduct = {"practice_savings": savings, "control_upkeep": upkeep}
+            if self.world.usage is not None:
+                # Serving each use costs compute and moderation (§11.11).
+                cost = uses * self.world.usage.cost_per_use
+                self.charge(cid, cost)
+                paid = self.world.usage.paid
+                paid[cid] = paid.get(cid, 0) + cost
+                conduct["usage_cost"] = cost
             company.reputation = max(
                 0.1, company.reputation - (complaints + noise) * s.market.complaint_reputation_hit
             )

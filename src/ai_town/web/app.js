@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=shocks-1";
+import { TownMap } from "./map.js?v=usage-1";
 import {
   ACTIONS,
   KINDS,
@@ -24,7 +24,7 @@ import {
   shocksAt,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=shocks-1";
+} from "./model.mjs?v=usage-1";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -610,7 +610,7 @@ function renderInspector() {
         .join("") || '<p class="quiet">目前没有监管案件。</p>';
   const shown = decisionSummary(decision);
   $("inspector-content").innerHTML =
-    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${shown ? `${esc(ACTIONS[shown.action])} · ${esc(shown.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : esc(shown?.source ?? (org ? "多角色组织" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`))}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button>${org ? `<button role="tab" aria-selected="${state.tab === "roles"}" data-tab="roles" class="${state.tab === "roles" ? "active" : ""}">角色 ${Object.keys(org.roles).length}</button>` : ""}</div><div role="tabpanel">${records}</div>`;
+    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${shown ? `${esc(ACTIONS[shown.action])} · ${esc(shown.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : esc(shown?.source ?? (org ? "多角色组织" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`))}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${w.usage ? `<div><span>用量成本</span><strong>${number(w.usage.paid[c.profile.id] ?? 0)}</strong></div><div><span>毛利率</span><strong>${c.revenue ? percent(1 - (w.usage.paid[c.profile.id] ?? 0) / c.revenue) : "—"}</strong></div>` : ""}${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button>${org ? `<button role="tab" aria-selected="${state.tab === "roles"}" data-tab="roles" class="${state.tab === "roles" ? "active" : ""}">角色 ${Object.keys(org.roles).length}</button>` : ""}</div><div role="tabpanel">${records}</div>`;
 }
 function renderInstitution() {
   const w = state.world,
@@ -653,7 +653,7 @@ function renderInstitution() {
         .join("");
   if (kind === "market")
     content =
-      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉；也有居民选择不使用任何产品，投诉和丑闻会让更多人离开。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div><div><span>累计未使用需求</span><strong>${number(w.unserved_uses ?? 0)}</strong></div></div>` +
+      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉；也有居民选择不使用任何产品，投诉和丑闻会让更多人离开。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div><div><span>累计未使用需求</span><strong>${number(w.unserved_uses ?? 0)}</strong></div>${w.usage ? `<div><span>每次使用 收入 / 成本</span><strong>${w.usage.revenue_per_use} / ${w.usage.cost_per_use}</strong></div>` : ""}</div>` +
       w.public_reports
         .slice(-20)
         .reverse()
@@ -873,6 +873,9 @@ $("new-form").onsubmit = async (e) => {
           }
         : {}),
       ...(form.has("shocks") ? { shocks: { enabled: true } } : {}),
+      ...(Number(form.get("usage_cost")) > 0
+        ? { market: { usage_cost: Number(form.get("usage_cost")) } }
+        : {}),
       governance: "off",
     });
     await loadRun(run.id);

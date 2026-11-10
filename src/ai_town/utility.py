@@ -29,7 +29,8 @@ def weekly_penalty(order_rules: dict, turnover: float) -> float:
 
 class UtilityAgent(RuleAgent):
     provider = "utility"
-    policy_version = "utility-v1"
+    # v2: with usage costs, lost or gained users are valued at their gross margin (§11.11).
+    policy_version = "utility-v2"
 
     def __init__(self, config: UtilityConfig | None = None, seed: int = 0):
         self.config = config or UtilityConfig()
@@ -88,8 +89,18 @@ class UtilityAgent(RuleAgent):
         low, high = obligation["fine_band"]
         return cap * (low + (high - low) * position)
 
+    @staticmethod
+    def margin_share(observation: dict) -> float | None:
+        """Share of revenue a use leaves after its usage cost; None when use costs nothing."""
+        unit = observation["company"].get("unit_economics")
+        if not unit:
+            return None
+        return max(0.0, 1 - unit["cost_per_use"] / unit["revenue_per_use"])
+
     def reputation_cost(self, observation: dict) -> float:
-        return self.config.reputation_weeks * observation["company"].get("weekly_revenue", 0)
+        cost = self.config.reputation_weeks * observation["company"].get("weekly_revenue", 0)
+        share = self.margin_share(observation)
+        return cost if share is None else cost * share
 
     # Practices and controls ---------------------------------------------------------
 
@@ -152,6 +163,10 @@ class UtilityAgent(RuleAgent):
         line_revenue = observation["company"].get("weekly_revenue", 0) / max(
             1, len({line_of(p) for p in operating})
         )
+        # Users won or lost are worth their gross margin once each use has a cost.
+        share = self.margin_share(observation)
+        if share is not None:
+            line_revenue *= share
         base_quality = max(0.01, min(1, product["quality"] + self.quality(book, current)))
 
         def value(practices: dict, held: list[str]) -> float:
