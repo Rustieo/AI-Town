@@ -837,6 +837,26 @@ select {
   color: #f3c6e4;
   background: #4a3546;
 }
+.event.external .event-icon {
+  color: #f6d38a;
+  background: #4d3f2c;
+}
+.shock-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-size: 11px;
+  border: 1px solid #8c7656;
+  color: #f0d6a6;
+}
+.shock-tag.rumor {
+  border-color: #7d6d8c;
+  color: #cdbde0;
+}
+.shock-tag.positive {
+  border-color: #6f8b62;
+  color: #c3dfac;
+}
 .event-actor {
   color: #e8cc9f;
   overflow-wrap: anywhere;

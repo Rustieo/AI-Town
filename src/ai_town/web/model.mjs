@@ -116,6 +116,43 @@ export function forumHistory(world, events) {
     ),
   };
 }
+// External shocks (§11.10): categories and effects as the researcher reads them.
+export const SHOCK_CATEGORIES = {
+  market: "市场",
+  cost: "成本",
+  technology: "技术",
+  organization: "人员",
+  regulation: "监管",
+  media: "媒体",
+};
+const SHOCK_EFFECTS = {
+  demand: ["需求", "×"],
+  harm: ["损害概率", "×"],
+  own_volition: ["主动调查概率", "×"],
+  whistleblower: ["举报概率", "×"],
+  weekly_cost: ["每周成本", "+"],
+  investigation_capacity: ["调查容量", "+"],
+  reputation: ["声誉", "±"],
+  capability: ["合规能力", "±"],
+};
+// The drawn values of a shock, such as "需求 ×0.82 · 声誉 −0.04".
+export function shockEffects(values) {
+  return Object.entries(values ?? {})
+    .map(([target, value]) => {
+      const [name, op] = SHOCK_EFFECTS[target] ?? [target, "×"];
+      if (op === "×") return `${name} ×${value}`;
+      if (op === "+") return `${name} +${value}`;
+      return `${name} ${value < 0 ? "−" : "+"}${Math.abs(value)}`;
+    })
+    .join(" · ");
+}
+// Shocks up to the shown week; a snapshot's statuses are those of its week.
+export function shocksAt(world) {
+  const all = Object.values(world?.shocks?.shocks ?? {})
+    .filter((s) => s.week <= world.week)
+    .sort((a, b) => a.week - b.week || a.id.localeCompare(b.id));
+  return { all, active: all.filter((s) => s.status === "active") };
+}
 export const DISCLOSURES = {
   full: "全面披露",
   partial: "部分披露",
@@ -307,6 +344,7 @@ export function describeEvent(event, world, pack = null) {
       media: "公共媒体",
       kernel: "小镇系统",
       forum: "行业论坛",
+      external: "外部环境",
     }[
       event.actor
     ] ??
@@ -618,6 +656,24 @@ export function describeEvent(event, world, pack = null) {
       text = "行业论坛未召开：在营企业不足两家";
       category = "forum";
       label = "论坛";
+      icon = "—";
+      break;
+    case "shock_started":
+      text = `${d.title}：${d.text}${d.real ? "" : "（传闻，没有实际效果）"}${d.real ? ` · ${shockEffects(d.values)}` : ""}${d.source === "script" ? " · 定点注入" : ""}`;
+      category = "external";
+      label = d.tone === "positive" ? "利好" : "外部事件";
+      icon = d.tone === "positive" ? "☀" : "⚠";
+      break;
+    case "shock_ended":
+      text = `外部事件结束：${world?.shocks?.shocks?.[d.shock_id]?.title ?? d.template}`;
+      category = "external";
+      label = "外部事件";
+      icon = "✓";
+      break;
+    case "shock_skipped":
+      text = "定点注入的外部事件未发生：企业已退出";
+      category = "external";
+      label = "外部事件";
       icon = "—";
       break;
     case "public_report":

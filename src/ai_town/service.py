@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .agents import PROMPT_VERSION, SYSTEM_PROMPT, Agent, DeepSeekAgent, RuleAgent
 from .anonymity import leaks
-from .evaluation import forum_metrics, metrics, organization_metrics
+from .evaluation import forum_metrics, metrics, organization_metrics, shock_metrics
 from .kernel import Kernel
 from .llm import BudgetExceeded, request_settings
 from .models import Scenario
@@ -16,6 +16,7 @@ from .org.protocols import FORUM_VERSION, PROMPT_TEXTS, PROTOCOL_VERSION
 from .org.validity import validity_report
 from .rulepack import digest
 from .settings import Settings
+from .shocks import SHOCK_VERSION, catalog_digest
 from .storage import ConflictError, Store
 from .utility import UtilityAgent
 
@@ -62,6 +63,9 @@ def check_anonymity(scenario: Scenario) -> None:
         found += leaks(company_observation(world, company_id, pack=scenario.rule_pack))
     if scenario.forum.enabled:
         found += leaks(kernel.forum_views())
+    if scenario.shocks.enabled:
+        # Every text a shock can show, before any shock strikes.
+        found += leaks(scenario.shocks.catalog.model_dump())
     if found:
         raise ValueError(
             "scenario names real-world entities a model could recall: "
@@ -136,6 +140,20 @@ class TownService:
             "role_budget": scenario.role_budget.model_dump(),
             # The industry forum and side talks between companies (§7.5), when enabled.
             "forum_protocol_version": FORUM_VERSION if scenario.forum.enabled else None,
+            # External shocks (§11.10): mechanics and catalog, when enabled.
+            "shocks": (
+                {
+                    "version": SHOCK_VERSION,
+                    "catalog": scenario.shocks.catalog.catalog,
+                    "catalog_version": scenario.shocks.catalog.version,
+                    "sha256": catalog_digest(scenario.shocks.catalog),
+                    "intensity": scenario.shocks.intensity,
+                    "random": scenario.shocks.random,
+                    "scripted": len(scenario.shocks.script),
+                }
+                if scenario.shocks.enabled
+                else None
+            ),
             # §7.9: rule stand-ins are checked here; model roles need `ai-town validity`.
             "role_validity": (
                 (
@@ -226,6 +244,13 @@ class TownService:
                 raise ConflictError(
                     "run was created with another forum protocol. Replay it or create a new run"
                 )
+            if (
+                scenario.shocks.enabled
+                and (run["metadata"].get("shocks") or {}).get("version") != SHOCK_VERSION
+            ):
+                raise ConflictError(
+                    "run was created with other shock mechanics. Replay it or create a new run"
+                )
             kernel = Kernel(
                 scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)
             )
@@ -257,6 +282,8 @@ class TownService:
             result["organization"] = organization_metrics(world, events)
         if world.industry is not None:
             result["forum"] = forum_metrics(world, events)
+        if world.shocks is not None:
+            result["shocks"] = shock_metrics(world, events)
         return {
             "run": self.store.get(run_id),
             "state": world.model_dump(),

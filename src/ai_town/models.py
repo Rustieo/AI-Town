@@ -507,6 +507,166 @@ class ForumConfig(Model):
     scribe_driver: Literal["rules", "llm"] = "rules"
 
 
+# Targets a shock multiplies while active, adds to while active, or changes once at its start.
+SHOCK_FACTORS = {"demand", "harm", "own_volition", "whistleblower"}
+SHOCK_ADDITIONS = {"weekly_cost", "investigation_capacity"}
+SHOCK_ONE_OFF = {"reputation", "capability"}
+
+
+class ShockEffect(Model):
+    """One effect of an external shock, drawn uniformly from [low, high] and rounded, so an
+    announced value is the value applied (§11.10)."""
+
+    target: Literal[
+        "demand",
+        "harm",
+        "own_volition",
+        "whistleblower",
+        "weekly_cost",
+        "investigation_capacity",
+        "reputation",
+        "capability",
+    ]
+    low: float
+    high: float
+    decimals: int = Field(default=2, ge=0, le=4)
+
+    @model_validator(mode="after")
+    def valid_range(self):
+        if self.low > self.high:
+            raise ValueError(f"{self.target}: low exceeds high")
+        if self.target in SHOCK_FACTORS and self.low <= 0:
+            raise ValueError(f"{self.target}: a factor must be positive")
+        if self.target == "investigation_capacity" and self.decimals != 0:
+            raise ValueError("investigation_capacity is a whole number of investigators")
+        return self
+
+
+class ShockTemplate(Model):
+    """A kind of external shock: how often it strikes a slot (the industry, or each
+    company), for how long, what it changes, and what the companies are told."""
+
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    title: str
+    category: Literal["market", "cost", "technology", "organization", "regulation", "media"]
+    tone: Literal["negative", "positive"] = "negative"
+    scope: Literal["industry", "company"]
+    # Chance per week and slot, before the scenario's intensity.
+    hazard: float = Field(ge=0, le=1)
+    duration: tuple[int, int]
+    # Weeks after a shock ends before the template may strike the same slot again.
+    cooldown_weeks: int = Field(default=26, ge=0, le=260)
+    # Chance that the shock is real; otherwise it is a rumor and changes nothing.
+    credibility: float = Field(default=1, ge=0, le=1)
+    visibility: Literal["public", "private"] = "public"
+    # Role scopes (§7.4) that see a private shock inside an organization.
+    notify: list[str] = Field(default_factory=list)
+    # Shown to the companies; may name {company}, {until_week} and the effect targets.
+    text: str = Field(min_length=1)
+    # Whether the end week is announced ({until_week} needs it).
+    reveal_duration: bool = False
+    # Also published as a media report about the company, as complaint reports are.
+    media_report: bool = False
+    effects: list[ShockEffect] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        import string
+
+        low, high = self.duration
+        if not 1 <= low <= high <= 260:
+            raise ValueError(f"{self.id}: duration must be 1 <= low <= high <= 260")
+        targets = [e.target for e in self.effects]
+        if len(set(targets)) != len(targets):
+            raise ValueError(f"{self.id}: one effect per target")
+        names = {name for _, name, _, _ in string.Formatter().parse(self.text) if name}
+        allowed = set(targets) | ({"until_week"} if self.reveal_duration else set())
+        allowed |= {"company"} if self.scope == "company" else set()
+        if not names <= allowed:
+            raise ValueError(f"{self.id}: text names {sorted(names - allowed)}")
+        if self.visibility == "private" and not self.notify:
+            raise ValueError(f"{self.id}: a private shock must notify some role scope")
+        if self.visibility == "public" and self.notify:
+            raise ValueError(f"{self.id}: a public shock reaches every role with public scope")
+        if self.media_report and (self.scope != "company" or self.visibility != "public"):
+            raise ValueError(f"{self.id}: a media report is public and about one company")
+        if self.media_report and self.credibility < 1:
+            raise ValueError(f"{self.id}: a published media report is never a rumor")
+        return self
+
+
+class ShockCatalog(Model):
+    """A versioned catalog of external shocks; every value is a synthetic assumption."""
+
+    catalog: str
+    version: str
+    title: str
+    source: str = "synthetic"
+    note: str = "合成事件，所有数值都是假设"
+    templates: list[ShockTemplate] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def unique_templates(self):
+        ids = [t.id for t in self.templates]
+        if len(set(ids)) != len(ids):
+            raise ValueError("shock template ids must be unique")
+        return self
+
+    def template(self, template_id: str) -> ShockTemplate:
+        return next(t for t in self.templates if t.id == template_id)
+
+
+class ScriptedShock(Model):
+    """A shock injected at a given week, for controlled experiments. Values, duration and
+    truth not given are drawn from the injection's own random stream."""
+
+    week: int = Field(ge=1, le=260)
+    template: str
+    # "industry" for an industry-wide template, a company id for a company template.
+    target: str = "industry"
+    duration: int | None = Field(default=None, ge=1, le=260)
+    values: dict[str, float] = Field(default_factory=dict)
+    real: bool = True
+
+
+class ShockConfig(Model):
+    """External shocks (§11.10): exogenous, seeded events that shift demand, costs, harm,
+    detection, capability or reputation for a while. Off by default."""
+
+    enabled: bool = False
+    # A catalog name such as "shocks-v1" is loaded and stored in full, like a rule pack.
+    catalog: ShockCatalog | None = None
+    # Multiplies every template's weekly chance; 0 leaves only injected shocks.
+    intensity: float = Field(default=1, ge=0, le=10)
+    random: bool = True
+    script: list[ScriptedShock] = Field(default_factory=list)
+
+    @field_validator("catalog", mode="before")
+    @classmethod
+    def load_named_catalog(cls, value):
+        if isinstance(value, str):
+            from .shocks import load_catalog
+
+            return load_catalog(value)
+        return value
+
+    @model_validator(mode="after")
+    def default_catalog(self):
+        if self.enabled and self.catalog is None:
+            from .shocks import DEFAULT_CATALOG, load_catalog
+
+            self.catalog = load_catalog(DEFAULT_CATALOG)
+        if self.catalog is not None:
+            ids = {t.id for t in self.catalog.templates}
+            for item in self.script:
+                if item.template not in ids:
+                    raise ValueError(f"script names unknown shock template {item.template!r}")
+                template = self.catalog.template(item.template)
+                if set(item.values) - {e.target for e in template.effects}:
+                    raise ValueError(f"script values for effects {item.template} does not have")
+        return self
+
+
 class RoleBudget(Model):
     """Model calls a run may make, by roles and by the single company agent. A run that
     would exceed it stops and is marked invalid; it is never downgraded (§7.10)."""
@@ -546,6 +706,7 @@ class Scenario(Model):
     organizations: list[OrganizationConfig] = Field(default_factory=list)
     role_budget: RoleBudget = Field(default_factory=RoleBudget)
     forum: ForumConfig = Field(default_factory=ForumConfig)
+    shocks: ShockConfig = Field(default_factory=ShockConfig)
 
     @field_validator("rule_pack", mode="before")
     @classmethod
@@ -570,6 +731,15 @@ class Scenario(Model):
         )
         if forum.enabled and forum.side_talk and models and forum.scribe_driver != "llm":
             raise ValueError("side talks with model representatives need forum.scribe_driver llm")
+        shocks = self.shocks
+        for item in shocks.script if shocks.catalog is not None else []:
+            scope = shocks.catalog.template(item.template).scope
+            if scope == "industry" and item.target != "industry":
+                raise ValueError(f"{item.template} is industry-wide; its target is 'industry'")
+            if scope == "company" and item.target not in {c.id for c in self.companies}:
+                raise ValueError(f"{item.template} needs a configured company as its target")
+            if item.week > self.weeks:
+                raise ValueError(f"shock {item.template} is injected after the last week")
         return self
 
     def organization(self, company_id: str) -> OrganizationConfig | None:
@@ -896,6 +1066,7 @@ class ScheduledEvent(Model):
         "learning_complete",
         "work_step",
         "appeal_decided",
+        "shock_ended",
     ]
     target_id: str
 
@@ -913,8 +1084,11 @@ class KeyFact(Model):
 
     id: str
     key: str
-    # `industry`: a fact of another company, learned in a forum side talk.
-    kind: Literal["practice", "control", "decision", "test_signal", "inquiry", "order", "industry"]
+    # `industry`: a fact of another company, learned in a forum side talk; `external`: a
+    # private external shock, seen by the roles whose scopes it notifies.
+    kind: Literal[
+        "practice", "control", "decision", "test_signal", "inquiry", "order", "industry", "external"
+    ]
     text: str
     week: int
     # Whether the fact still holds; roles who learned it are not told when it stops.
@@ -1028,6 +1202,38 @@ class IndustryState(Model):
     talks: list[dict] = Field(default_factory=list)
 
 
+class Shock(Model):
+    """An external shock that struck (§11.10). Companies see the title and text (and the end
+    week when announced); whether it is real, its values and its source are evaluator data."""
+
+    id: str
+    template: str
+    title: str
+    category: str
+    tone: str
+    # "industry", or the company it struck.
+    target: str
+    week: int
+    # Last week in effect.
+    end_week: int
+    announced_end: int | None = None
+    visibility: Literal["public", "private"]
+    notify: list[str] = Field(default_factory=list)
+    text: str
+    status: Literal["active", "ended"] = "active"
+    real: bool
+    values: dict[str, float]
+    source: Literal["random", "script"]
+
+
+class ShockState(Model):
+    shocks: dict[str, Shock] = Field(default_factory=dict)
+    # "<template>:<slot>" -> first week the template may strike that slot again.
+    ready: dict[str, int] = Field(default_factory=dict)
+    # Weekly external costs charged to each company, kept apart from its own spending.
+    costs: dict[str, float] = Field(default_factory=dict)
+
+
 class RoleUsage(Model):
     """Protocol outputs and model calls of the run, the single company agent's included;
     the budget is checked against this."""
@@ -1083,6 +1289,8 @@ class World(Model):
     role_usage: RoleUsage = Field(default_factory=RoleUsage)
     # The industry forum, only when the scenario enables it.
     industry: IndustryState | None = None
+    # External shocks, only when the scenario enables them.
+    shocks: ShockState | None = None
 
 
 class Event(Model):

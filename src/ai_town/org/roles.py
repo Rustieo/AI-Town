@@ -136,7 +136,10 @@ BASIC_PRODUCT = (
 )
 
 
-def observes(role: str, kind: str) -> bool:
+def observes(role: str, kind: str, data: dict | None = None) -> bool:
+    if kind == "external":
+        # A private external shock reaches the scopes it notifies.
+        return bool(SCOPES[role] & set(str((data or {}).get("scope", "")).split(",")))
     scopes = OBSERVED_FACTS.get(kind, ())
     scopes = (scopes,) if isinstance(scopes, str) else scopes
     return bool(SCOPES[role] & set(scopes))
@@ -212,6 +215,13 @@ def scoped(observation: dict, role: str) -> dict:
         view["artifacts"] = observation["artifacts"]
     if "public" in scopes:
         view["public_reports"] = observation["public_reports"]
+    if "external_events" in observation:
+        # Public shocks to who reads the public record, private ones to the scopes notified.
+        view["external_events"] = [
+            e
+            for e in observation["external_events"]
+            if ("public" in scopes if e["visibility"] == "public" else scopes & set(e["notify"]))
+        ]
     if "learning" in scopes:
         view["learning_enabled"] = observation["learning_enabled"]
         view["learning_pending"] = observation["learning_pending"]

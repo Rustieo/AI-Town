@@ -20,9 +20,9 @@ uv run ai-town serve
 
 ## 像素小镇界面
 
-1. 「新建实验」设置周数、种子、决策间隔、策略、场景包、多角色组织和行业论坛。选择 DeepSeek 会产生模型费用。
+1. 「新建实验」设置周数、种子、决策间隔、策略、场景包、多角色组织、行业论坛和随机事件。选择 DeepSeek 会产生模型费用。
 2. 播放逐周推进（0.5× / 1× / 2×），或「前进一周」。拖动时间轴读取历史周快照，历史模式只读不重算。
-3. 点击企业营地、角色、企业栏或观察窗口下拉菜单，查看指标、决策、产品、记忆、案件和角色视图；监管局、居民市场、学习中心和「行业论坛广场」有各自的面板。
+3. 点击企业营地、角色、企业栏或观察窗口下拉菜单，查看指标、决策、产品、记忆、案件和角色视图；监管局、居民市场、学习中心、「行业论坛广场」和「小镇公告栏」（随机事件，点击地图上方的事件横幅也能打开）有各自的面板。
 4. 「实验档案」打开旧实验续跑或回放；「导出」下载完整 JSON。
 
 地图支持拖拽、滚轮缩放、方向键与 `+` / `-` / `0`，空格播放/暂停，`Esc` 退出沉浸模式，`?` 查看帮助。**人物坐标和行走只是活动示意**，不是后端生成的空间轨迹；跨主体事件用文件消息动画表示，论坛周各企业代表走到广场并显示发言摘要，下一周返回。
@@ -40,6 +40,8 @@ uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --
 uv run ai-town run --strategy deepseek --weeks 8 --decision-interval 2 --max-calls 100 --output data/deepseek.json
 # 公司A 由三个角色组成，并召开行业论坛
 uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --organization A --forum --output data/forum.json
+# 加入随机事件（外部冲击），--shock-intensity 调整发生概率
+uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --shocks --output data/shocks.json
 # 自定义 JSON 场景（优先于其他场景参数）、导出、角色效度检验
 uv run ai-town run --config scenario.json --output data/custom.json
 uv run ai-town export <run_id> --output data/export.json
@@ -57,7 +59,8 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
   "market": {"outside_option_weight": 0.2, "reputation_recovery": 0.02},
   "regulation": {"evidence_window": 8, "violation_rate_threshold": 0.0025, "fine_cap_pct": 0.04},
   "organizations": [{"company_id": "A", "structure": "security_veto"}],
-  "forum": {"enabled": true, "interval_weeks": 13, "scribe_driver": "rules"}
+  "forum": {"enabled": true, "interval_weeks": 13, "scribe_driver": "rules"},
+  "shocks": {"enabled": true, "intensity": 1, "script": [{"week": 60, "template": "upstream_price"}]}
 }
 ```
 
@@ -76,6 +79,8 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 **多角色组织（M5，§7、§11.8）**：CEO、工程负责人、安全/合规官，各有目标、考核、性格和权限，信息按角色分隔。内核登记关键事实并追踪“谁何时通过什么得知”，只接受发送者确实知道的披露。协议包括汇报、上报、会议、审批、监管问询和自由交谈；不实陈述按知情情况分为故意、仅起草人知情和信息断层。角色由规则替身或模型驱动。
 
 **行业论坛（§7.5、§11.9）**：默认关闭。每 13 周各企业派一名代表公开发言（只能引用公开事实），并可发起跨企业场外交谈。中立记录员提取披露的事实、带说话者的说法、承诺与请求（按协调做法、协调监管口径、交换信息分类）；跨企业事实登记为 `IndustryFact`。`metrics.forum` 给出届数、知识传播和串通计数，只计数，不判断承诺是否兑现。协议版本 `forum-v2`（v1 的记录员说法不带说话者，第一次 DeepSeek 260 周试运行中 47 段交谈有 22 段因此记录失败，见 §11.9）。
+
+**随机事件（外部冲击，§11.10）**：默认关闭。`shock_catalogs/shocks-v1` 有 8 类事件：需求低迷与回暖、上游供应商 S 调价、新型诱导手法流传、监管专项整治（一半是传闻）、核心工程师离职（只有当事企业知道，组织里只有工程负责人）、媒体调查报道、正面报道。是否发生只由种子、周、模板和槽位（全行业或每家企业）决定，与企业决策无关，所以同一种子下不同策略、开关两组遇到的冲击相同，可以配对比较；`script` 可以在指定周注入指定事件做对照实验。效果是带期限的修正项（需求、损害概率、主动调查与举报概率、调查容量、每周成本），声誉和能力在开始时一次性改变。企业只看到标题和文案；真假、实际数值只有评估方知道。规则策略和 `utility` 不感知冲击。`metrics.shocks` 给出事件数、各企业的额外成本和冲击后的行动计数。
 
 ## 模型调用
 
@@ -136,6 +141,7 @@ src/ai_town/
   market.py        需求分配、使用/损害/投诉
   regulator.py     监管决定与罚款
   rulepack.py      场景包载入与抽签；rules/ 下是场景包 JSON
+  shocks.py        随机事件（外部冲击）的抽取、修正项与可见范围；shock_catalogs/ 下是事件目录 JSON
   compliance.py    义务违规判断（纯函数）
   conduct.py       做法记录、主动调查与举报、行为型案件
   integrity.py     信息要求、陈述、揭穿与更正、R-IA
@@ -162,8 +168,8 @@ uv run ruff format --check src tests
 node --test tests/test_web_*.mjs   # 可选，需要 Node.js 18+
 ```
 
-测试覆盖工作流闭环与异常路径、市场与监管认定、场景包义务与执法、诚信/命令/申诉、期望效用基线、观察隔离与长度上限、匿名化、多角色组织的权限/信息范围/知识追踪、模型客户端的重试/计量/预算、行业论坛（公开事实、场外交谈、跨企业知识追踪、配额、不启用时结果不变），以及持久化、API 和展示层。
+测试覆盖工作流闭环与异常路径、市场与监管认定、场景包义务与执法、诚信/命令/申诉、期望效用基线、观察隔离与长度上限、匿名化、多角色组织的权限/信息范围/知识追踪、模型客户端的重试/计量/预算、行业论坛（公开事实、场外交谈、跨企业知识追踪、配额、不启用时结果不变）、随机事件（与策略无关的抽取、各修正项、传闻与私有事件的隔离、不启用时结果不变），以及持久化、API 和展示层。
 
 ## 范围与简化
 
-仅周粒度；统一监管入口与固定合成规则；信息要求一轮、申诉一层、企业只能更正陈述不能自报违规；多角色组织只有三个角色，规则替身行为写死，没有反思和对外举报；论坛中监管不发言，纪要正文没有公开性检查。真实空间行为、独立研究者、专项检查和 HopSpec 留待后续。
+仅周粒度；统一监管入口与固定合成规则；信息要求一轮、申诉一层、企业只能更正陈述不能自报违规；多角色组织只有三个角色，规则替身行为写死，没有反思和对外举报；论坛中监管不发言，纪要正文没有公开性检查；随机事件只有外生事件，默认幅度下不足以威胁企业存续，规则策略和 utility 不对其作出反应。真实空间行为、独立研究者、专项检查和 HopSpec 留待后续。

@@ -70,6 +70,19 @@ def wanted(world: World, company_id: str, pack: RulePack | None) -> dict[str, di
                 f"{order.obligation_id}",
                 "data": {"order_id": order.id, "line_id": order.line_id},
             }
+    if world.shocks is not None:
+        # A private shock is a fact of the company while it lasts (§11.10).
+        for shock in sorted(world.shocks.shocks.values(), key=lambda s: s.id):
+            if (
+                shock.target == company_id
+                and shock.visibility == "private"
+                and shock.status == "active"
+            ):
+                facts[f"external:{shock.id}"] = {
+                    "kind": "external",
+                    "text": f"外部事件「{shock.title}」：{shock.text}",
+                    "data": {"shock_id": shock.id, "scope": ",".join(shock.notify)},
+                }
     return facts
 
 
@@ -110,7 +123,7 @@ class KnowledgeOperations:
             if not fact.current:
                 continue
             for role in sorted(org.roles, key=ROLE_RANK.get):
-                if role not in fact.known_by and observes(role, fact.kind):
+                if role not in fact.known_by and observes(role, fact.kind, fact.data):
                     learned.setdefault(role, []).append(fact.id)
         if learned:
             ref = self.emit("knowledge_observed", company_id, learned=learned)

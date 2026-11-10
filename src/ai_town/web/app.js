@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=forum-4";
+import { TownMap } from "./map.js?v=shocks-1";
 import {
   ACTIONS,
   KINDS,
@@ -19,9 +19,12 @@ import {
   COORDINATION,
   forumHistory,
   participantName,
+  SHOCK_CATEGORIES,
+  shockEffects,
+  shocksAt,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=forum-4";
+} from "./model.mjs?v=shocks-1";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -466,6 +469,9 @@ function renderEntities() {
     '<option value="regulator">小镇监管局</option><option value="market">居民市场</option><option value="academy">学习中心</option>' +
     (state.run.config.forum?.enabled
       ? '<option value="forum">行业论坛广场</option>'
+      : "") +
+    (state.run.config.shocks?.enabled
+      ? '<option value="bulletin">小镇公告栏</option>'
       : "");
   $("entity-select").value = state.selected;
 }
@@ -622,6 +628,11 @@ function renderInstitution() {
       subtitle: "公开纪要与企业之间的场外交谈",
       icon: "⌂",
     },
+    bulletin: {
+      name: "小镇公告栏",
+      subtitle: "需求、成本、技术、人员、监管与媒体的外部冲击",
+      icon: "⚠",
+    },
   };
   const institution = institutions[kind];
   if (!institution) return;
@@ -661,8 +672,30 @@ function renderInstitution() {
         )
         .join("");
   if (kind === "forum") content = forumPanel(w);
+  if (kind === "bulletin") content = bulletinPanel(w);
   $("inspector-content").innerHTML =
     `<div class="entity-header"><span class="avatar">${institution.icon}</span><div><h3>${institution.name}</h3><p>${institution.subtitle}</p></div></div>${content}`;
+}
+// External shocks as the researcher sees them (§11.10): truth and drawn values included.
+function bulletinPanel(w) {
+  const config = state.run.config.shocks;
+  if (!config?.enabled) return '<p class="quiet">本实验没有加入随机事件。</p>';
+  const { all, active } = shocksAt(w);
+  const costs = Object.values(w.shocks?.costs ?? {}).reduce((a, b) => a + b, 0);
+  const place = (s) =>
+    s.target === "industry"
+      ? "全行业"
+      : (w.companies[s.target]?.profile.name ?? s.target);
+  const records =
+    all
+      .slice()
+      .reverse()
+      .map(
+        (s) =>
+          `<div class="detail-record"><div class="record-head"><strong>${esc(s.title)}${s.real ? "" : '<span class="shock-tag rumor">传闻</span>'}${s.tone === "positive" ? '<span class="shock-tag positive">利好</span>' : ""}${s.visibility === "private" ? '<span class="shock-tag">仅当事企业可见</span>' : ""}</strong><span>${s.status === "active" ? "进行中" : "已结束"}</span></div>${esc(s.text)}<small>W${s.week}–W${s.end_week} · ${esc(place(s))} · ${SHOCK_CATEGORIES[s.category] ?? esc(s.category)} · ${s.real ? esc(shockEffects(s.values)) : "没有实际效果"}${s.source === "script" ? " · 定点注入" : ""}</small></div>`,
+      )
+      .join("") || '<p class="quiet">到这一周为止还没有外部事件。</p>';
+  return `<div class="thought">外部冲击按种子抽取，与企业决策无关，同一种子的不同策略遇到相同的事件。企业只看到标题和文案，公布了才知道结束周；这里是研究者的全量视角，含真假和实际数值。<small>${esc(config.catalog?.title ?? "")} · 强度 ×${config.intensity ?? 1}${config.script?.length ? ` · 定点注入 ${config.script.length} 条` : ""}</small></div><div class="detail-metrics"><div><span>已发生</span><strong>${all.length}</strong></div><div><span>进行中</span><strong>${active.length}</strong></div><div><span>其中传闻</span><strong>${all.filter((s) => !s.real).length}</strong></div><div><span>额外成本合计</span><strong>${number(costs)}</strong></div></div>${records}`;
 }
 // The forum as the researcher sees it: everything up to the shown week, side talks included.
 function forumPanel(w) {
@@ -839,6 +872,7 @@ $("new-form").onsubmit = async (e) => {
             },
           }
         : {}),
+      ...(form.has("shocks") ? { shocks: { enabled: true } } : {}),
       governance: "off",
     });
     await loadRun(run.id);

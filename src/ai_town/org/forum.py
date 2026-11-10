@@ -180,7 +180,7 @@ class ForumOperations:
         reports = [
             (index, r) for index, r in enumerate(self.world.public_reports) if r["week"] > since
         ]
-        return [
+        facts = [
             {
                 "id": f"public-{index}",
                 "kind": "decision" if r["text"].startswith("公开案件") else r.get("kind", "notice"),
@@ -190,6 +190,27 @@ class ForumOperations:
             }
             for index, r in reports[-PUBLIC_WINDOW:]
         ]
+        if self.world.shocks is not None:
+            # Public external shocks since the last forum may be cited too (§11.10).
+            shocks = sorted(
+                (
+                    s
+                    for s in self.world.shocks.shocks.values()
+                    if s.visibility == "public" and s.week > since
+                ),
+                key=lambda s: (s.week, s.id),
+            )
+            facts += [
+                {
+                    "id": s.id,
+                    "kind": "external_event",
+                    "week": s.week,
+                    "company": "全行业" if s.target == "industry" else self.company_name(s.target),
+                    "text": f"{s.title}：{s.text}",
+                }
+                for s in shocks[-PUBLIC_WINDOW:]
+            ]
+        return facts
 
     def lookup(self, pid: str, fid: str) -> dict | None:
         """What `pid` would disclose by citing `fid`: an existing industry fact or the spec

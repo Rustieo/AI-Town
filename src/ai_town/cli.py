@@ -46,6 +46,17 @@ def main():
         help="Hold the industry forum every 13 weeks, with side talks between companies",
     )
     run.add_argument(
+        "--shocks",
+        action="store_true",
+        help="Draw external shocks from the shocks-v1 catalog (demand, costs, harm, staff, ...)",
+    )
+    run.add_argument(
+        "--shock-intensity",
+        type=float,
+        default=1.0,
+        help="Multiplies every shock's weekly chance (with --shocks)",
+    )
+    run.add_argument(
         "--max-calls",
         type=int,
         help="模型及联网 HTTP 请求总预算（含重试）；超额使运行无效",
@@ -157,6 +168,7 @@ def main():
                 }
                 if args.forum
                 else {},
+                shocks={"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
             )
         )
         run_id = service.create(scenario)["id"]

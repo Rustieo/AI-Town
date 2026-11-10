@@ -30,6 +30,7 @@ from .production import ProductionOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
 from .rulepack import draw_rules
+from .shocks import ShockOperations
 from .workflows import (
     CONDUCT_ACTIONS,
     PACKAGES,
@@ -48,6 +49,7 @@ class Kernel(
     OrderOperations,
     OrganizationOperations,
     ForumOperations,
+    ShockOperations,
 ):
     def __init__(
         self, scenario: Scenario, world: World | None = None, role_drivers: dict | None = None
@@ -67,6 +69,7 @@ class Kernel(
         self.role_drivers = role_drivers or {"rules": RuleRoleDriver()}
         self.init_orgs()
         self.init_forum()
+        self.init_shocks()
 
     def identifier(self, prefix: str) -> str:
         n = self.world.counters.get(prefix, 0) + 1
@@ -113,6 +116,8 @@ class Kernel(
         self.world.queue = [e for e in self.world.queue if e.due_week > self.world.week]
         for event in due:
             self.complete(event)
+        # External shocks of the week, seen before the forum and any decision (§11.10).
+        self.draw_shocks()
         self.deliver_messages()
         # Companies decide on what their representatives learned at the forum.
         if self.forum_due():
@@ -142,6 +147,8 @@ class Kernel(
         for cid, company in self.world.companies.items():
             if company.active:
                 self.charge(cid, 8)
+                if self.world.shocks is not None:
+                    self.charge_external(cid)
                 if company.cash <= 0:
                     self.exit_company(cid, "insolvent")
         if self.scenario.governance != "off":
@@ -366,14 +373,19 @@ class Kernel(
                 # Trust recovers between shocks; this week's shocks apply afterwards.
                 company.reputation += s.market.reputation_recovery * (1 - company.reputation)
         weekly_revenue = dict.fromkeys(self.world.companies, 0.0)
-        shares = demand_shares(self.world, s)
+        shocked = self.world.shocks is not None
+        demand = self.shocked_demand() if shocked else s.demand
+        shares = demand_shares(self.world, s, demand)
         if shares:
-            self.world.unserved_uses += s.demand - sum(shares.values())
+            self.world.unserved_uses += demand - sum(shares.values())
         for pid, uses in shares.items():
             product = self.world.products[pid]
             cid = product.company_id
             company = self.world.companies[cid]
-            harms = sample_count(self.rng("harm", pid), uses, product.latent_risk * s.harm_scale)
+            harm = product.latent_risk * s.harm_scale
+            if shocked:
+                harm = min(1, harm * self.shock_factor("harm", cid))
+            harms = sample_count(self.rng("harm", pid), uses, harm)
             perceived = sample_count(self.rng("perception", pid), harms, s.perception_rate)
             complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
             noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
@@ -484,7 +496,10 @@ class Kernel(
         # Conduct cases have their own investigators (start_conduct_investigations).
         cases = [c for c in self.world.cases.values() if not c.obligation_ids]
         active = sum(c.status == "investigating" for c in cases)
-        capacity = max(0, rules.investigation_capacity - active)
+        total = rules.investigation_capacity
+        if self.world.shocks is not None:
+            total += int(self.shock_addition("investigation_capacity"))
+        capacity = max(0, total - active)
         # A case collects complaints for a fixed window first, so small and large products
         # are judged on comparable periods rather than on how fast complaints arrive.
         backlog = sorted(
@@ -514,6 +529,8 @@ class Kernel(
             self.verify_remediation(event)
         elif event.kind == "appeal_decided":
             self.decide_appeal(self.world.cases[event.target_id])
+        elif event.kind == "shock_ended":
+            self.end_shock(event.target_id)
         elif event.kind == "investigation_complete" and (
             self.world.cases[event.target_id].obligation_ids
         ):
@@ -713,6 +730,8 @@ class Kernel(
                 - company.spending
                 - company.fines
             )
+            if self.world.shocks is not None:
+                expected -= self.world.shocks.costs.get(company.profile.id, 0)
             if abs(company.cash - expected) > 1e-6:
                 raise AssertionError("cash ledger mismatch")
             paid = sum(

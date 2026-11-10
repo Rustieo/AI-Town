@@ -35,6 +35,7 @@ LAST = (
     "own_facts",
     "industry_knowledge",
     "public_reports",
+    "external_events",
     "forum_minutes",
     "forum_talks",
     "statements",
@@ -71,6 +72,8 @@ REDUNDANT = {
     "cases": {"company_id", "rule_version"},
     "products": {"company_id"},
     "public_reports": {"source"},
+    # Which role scopes see a private shock matters to role views, not to the model.
+    "external_events": {"notify"},
     "available_actions": {"steps"},
 }
 # Dropped from list items when empty.

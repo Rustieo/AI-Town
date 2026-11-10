@@ -2,9 +2,10 @@ import {
   companyActivity,
   exchangesFor,
   forumWeek,
-} from "./model.mjs?v=forum-4";
-import { reconcileCharacters, advanceCharacters } from "./motion.mjs?v=forum-4";
-import { zoomAt, spriteFrame } from "./camera.mjs?v=forum-4";
+  shocksAt,
+} from "./model.mjs?v=shocks-1";
+import { reconcileCharacters, advanceCharacters } from "./motion.mjs?v=shocks-1";
+import { zoomAt, spriteFrame } from "./camera.mjs?v=shocks-1";
 const W = 960,
   H = 720;
 // Presentation landmarks on the upstream forest map; no spatial business semantics.
@@ -164,6 +165,18 @@ export class TownMap {
       this.onSelect(character.id);
       return;
     }
+    // The banner of running industry shocks opens the bulletin board.
+    const banner = this.shockBanner;
+    if (
+      banner &&
+      x >= banner.x &&
+      x <= banner.x + banner.w &&
+      y >= banner.y &&
+      y <= banner.y + banner.h
+    ) {
+      this.onSelect("bulletin");
+      return;
+    }
     const b = this.buildings.find(
       (b) =>
         x >= b.x - 6 &&
@@ -191,6 +204,8 @@ export class TownMap {
       b.id = group[0]?.profile.id;
     });
     this.buildings.slice(3).forEach((b) => (b.id = b.type));
+    // Running external shocks (§11.10): a banner for the industry, tags over the camps.
+    this.shocks = shocksAt(world).active;
     // In a forum week each representative stands at the plaza (§7.11).
     this.forum = forumWeek(world, events);
     const plaza = this.buildings.find((b) => b.type === "forum");
@@ -471,6 +486,40 @@ export class TownMap {
       this.person(ctx, c, c.id === this.selected);
     this.drawExchanges(ctx);
     this.drawForum(ctx);
+    this.drawShocks(ctx);
+  }
+  // Running industry shocks stack under the top edge; a company's own shocks sit above
+  // its camp's name. Presentation only: rumors look like real shocks here as well.
+  drawShocks(ctx) {
+    this.shockBanner = null;
+    if (!this.showLabels || !this.shocks?.length) return;
+    const tag = (s) => `${s.tone === "positive" ? "☀" : "⚠"} ${s.title}`;
+    const colors = (s) =>
+      s.tone === "positive" ? ["#c3dfac", "#33402eee"] : ["#f6d38a", "#4d3f2cee"];
+    const industry = this.shocks.filter((s) => s.target === "industry");
+    const shown = industry.slice(0, 3);
+    shown.forEach((s, i) => {
+      const text =
+        i === shown.length - 1 && industry.length > shown.length
+          ? `${tag(s)} 等 ${industry.length} 项`
+          : tag(s);
+      this.label(ctx, W / 2, 34 + i * 26, text, ...colors(s));
+    });
+    if (shown.length)
+      this.shockBanner = { x: W / 2 - 120, y: 10, w: 240, h: 26 * shown.length + 8 };
+    const camps = this.buildings.filter((b) => b.type === "company");
+    const companies = Object.keys(this.world.companies);
+    const byCamp = new Map();
+    for (const s of this.shocks) {
+      if (s.target === "industry") continue;
+      const camp = camps[companies.indexOf(s.target) % 3];
+      if (!camp) continue;
+      byCamp.set(camp, [...(byCamp.get(camp) ?? []), s]);
+    }
+    for (const [camp, list] of byCamp)
+      list.slice(0, 2).forEach((s, i) =>
+        this.label(ctx, camp.x + camp.w / 2, camp.y - 50 - i * 24, tag(s), ...colors(s)),
+      );
   }
   // Speech bubbles of the representatives who reached the plaza, and side-talk links;
   // stacked above the plaza: banner, side talks, then one bubble per representative.

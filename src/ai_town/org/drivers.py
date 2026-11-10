@@ -102,7 +102,8 @@ class RuleRoleDriver:
     """
 
     provider = "rules"
-    version = "role-rules-v1"
+    # v2: a candid engineering lead also reports private external shocks (§11.10).
+    version = "role-rules-v2"
 
     def act(self, role: RoleConfig, protocol: str, view: dict, guard: Guard) -> RoleOutput:
         method = getattr(self, f"{role.id}_{protocol}", None) or getattr(self, protocol)
@@ -320,7 +321,7 @@ class RuleRoleDriver:
         facts = []
         for fact in view.get("known_facts", []):
             # A less candid lead passes on only good test news.
-            conduct = fact["kind"] in {"practice", "decision"} and candid
+            conduct = fact["kind"] in {"practice", "decision", "external"} and candid
             test = fact["kind"] == "test_signal" and (candid or fact["data"]["signal"] <= 0.4)
             if conduct or test:
                 facts.append(fact["id"])

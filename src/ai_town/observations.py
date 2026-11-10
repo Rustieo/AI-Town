@@ -3,6 +3,7 @@ import json
 from .memory import retrieve
 from .models import Company, RulePack, World
 from .regulator import SEVERITY_BANDS, annual_turnover
+from .shocks import visible_shocks
 from .workflows import available_actions, occupied
 
 RETIRED = {"withdrawn", "superseded"}
@@ -193,10 +194,12 @@ def enforcement_record(world: World, recent: int = 5) -> dict:
 
 # Lists shortened, in this order, until the observation fits its limit. All are history the
 # agent can do without; current products, open matters and available actions are never cut.
+# External events are present only when shocks are on.
 TRIMS = (
     ("memories", 4),
     ("feedback", 2),
     ("public_reports", 3),
+    ("external_events", 3),
     ("artifacts", 3),
     ("enforcement_record.recent_decisions", 2),
     ("case_summary.recent_closed", 1),
@@ -205,6 +208,7 @@ TRIMS = (
     ("memories", 0),
     ("feedback", 0),
     ("public_reports", 0),
+    ("external_events", 0),
     ("artifacts", 0),
     ("enforcement_record.recent_decisions", 0),
     ("case_summary.recent_closed", 0),
@@ -360,6 +364,9 @@ def company_observation(
         "enforcement_record": enforcement_record(world),
         "memories": retrieve(company),
     }
+    if world.shocks is not None:
+        # Titles and texts only: whether a shock is real and its values are evaluator data.
+        observation["external_events"] = visible_shocks(world, company_id)
     if pack is not None:
         observation["rulebook"] = rulebook(pack)
         observation["company"]["practice_savings"] = company.practice_savings

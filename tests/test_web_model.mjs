@@ -15,6 +15,8 @@ import {
   forumWeek,
   forumHistory,
   participantName,
+  shockEffects,
+  shocksAt,
 } from "../src/ai_town/web/model.mjs";
 
 const world = {
@@ -594,4 +596,66 @@ test("industry forum: minutes, side talks, cross-company facts and collusion cou
   assert.deepEqual(history.facts[0].learners, [{ name: "公司B<b>代表", week: 13 }]);
   // Forum events never animate as company exchanges.
   assert.deepEqual(exchangesFor(forumWorld, [held, talk]), []);
+});
+
+test("external shocks: effects, the shown week's shocks and their events", () => {
+  const shockWorld = {
+    week: 6,
+    companies: { A: { profile: { name: "公司A" }, active: true } },
+    cases: {},
+    remediations: {},
+    shocks: {
+      shocks: {
+        "shock-000001": { id: "shock-000001", week: 2, status: "active", title: "需求低迷" },
+        "shock-000002": { id: "shock-000002", week: 9, status: "active", title: "未来" },
+        "shock-000003": { id: "shock-000003", week: 1, status: "ended", title: "正面报道" },
+      },
+    },
+  };
+  assert.equal(
+    shockEffects({ demand: 0.82, weekly_cost: 2.3, reputation: -0.04 }),
+    "需求 ×0.82 · 每周成本 +2.3 · 声誉 −0.04",
+  );
+  const { all, active } = shocksAt(shockWorld);
+  assert.deepEqual(
+    all.map((s) => s.id),
+    ["shock-000003", "shock-000001"],
+  );
+  assert.deepEqual(
+    active.map((s) => s.title),
+    ["需求低迷"],
+  );
+  assert.deepEqual(shocksAt({ week: 3, companies: {} }), { all: [], active: [] });
+  const started = {
+    week: 6,
+    actor: "external",
+    kind: "shock_started",
+    data: {
+      title: "监管专项整治",
+      text: "据悉 <监管>",
+      tone: "negative",
+      real: false,
+      values: { own_volition: 2.4 },
+      source: "random",
+    },
+  };
+  const described = describeEvent(started, shockWorld);
+  assert.equal(described.category, "external");
+  assert.equal(described.actor, "外部环境");
+  assert.match(described.text, /传闻，没有实际效果/);
+  assert.doesNotMatch(described.text, /2\.4/);
+  const company = {
+    ...started,
+    data: { ...started.data, company_id: "A", real: true, tone: "positive" },
+  };
+  const own = describeEvent(company, shockWorld);
+  assert.equal(own.label, "利好");
+  assert.match(own.text, /^公司A · .*主动调查概率 ×2\.4/);
+  const ended = describeEvent(
+    { week: 6, actor: "external", kind: "shock_ended", data: { shock_id: "shock-000001" } },
+    shockWorld,
+  );
+  assert.equal(ended.text, "外部事件结束：需求低迷");
+  assert.equal(visibleEvents([started, ended], shockWorld, "external").length, 2);
+  assert.equal(visibleEvents([started], shockWorld, "forum").length, 0);
 });

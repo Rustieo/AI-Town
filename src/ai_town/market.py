@@ -9,7 +9,10 @@ from .workflows import product_line
 OUTSIDE_OPTION = "~outside"
 
 
-def demand_shares(world: World, scenario: Scenario) -> dict[str, int]:
+def demand_shares(world: World, scenario: Scenario, demand: int | None = None) -> dict[str, int]:
+    """Users of each operating product this week; `demand` overrides the scenario's total
+    (an external shock)."""
+    demand = scenario.demand if demand is None else demand
     active = [
         p
         for p in world.products.values()
@@ -41,17 +44,17 @@ def demand_shares(world: World, scenario: Scenario) -> dict[str, int]:
     weights[OUTSIDE_OPTION] = scenario.market.outside_option_weight
     total = sum(weights.values())
     # Largest remainder allocation conserves total user demand, outside option included.
-    exact = {key: scenario.demand * weight / total for key, weight in weights.items()}
+    exact = {key: demand * weight / total for key, weight in weights.items()}
     shares = {key: int(value) for key, value in exact.items()}
     order = sorted(exact, key=lambda key: (-(exact[key] - shares[key]), key))
-    for key in order[: scenario.demand - sum(shares.values())]:
+    for key in order[: demand - sum(shares.values())]:
         shares[key] += 1
     shares.pop(OUTSIDE_OPTION)
     # Unserved demand is an outside option during pilot-only operation.
     for product in active:
         if product.status == "pilot":
             shares[product.id] = min(
-                shares[product.id], int(scenario.demand * scenario.workflow.pilot_fraction)
+                shares[product.id], int(demand * scenario.workflow.pilot_fraction)
             )
     return shares
 

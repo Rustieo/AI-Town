@@ -57,6 +57,15 @@ def organization_metrics(world: World, events: list[dict] | None = None) -> dict
             "conduct_to_ceo_lags": [f.known_by["ceo"].week - f.week for f in to_ceo],
             "escalated_facts": len(org.escalated),
         }
+        if world.shocks is not None:
+            # Private external shocks (§11.10): did the news reach the CEO, and how fast.
+            external = [f for f in org.facts.values() if f.kind == "external"]
+            told = [f for f in external if "ceo" in f.known_by]
+            result["companies"][cid] |= {
+                "external_facts": len(external),
+                "external_facts_to_ceo": len(told),
+                "external_to_ceo_lags": [f.known_by["ceo"].week - f.week for f in told],
+            }
     if events is not None:
         result["trace"] = trace(world, events)
         result.update(organization_events(events))
@@ -146,6 +155,76 @@ def forum_metrics(world: World, events: list[dict] | None = None) -> dict:
             "trace": trace(world, events),
         }
     )
+    return result
+
+
+# Weeks after a shock starts in which the affected companies' actions are counted.
+RESPONSE_WEEKS = 26
+
+
+def shock_metrics(world: World, events: list[dict] | None = None) -> dict:
+    """External shocks (§11.10): what struck whom, what it cost and, with `events`, what
+    the affected companies did in the weeks after; compare against the same seed without
+    shocks, which meets no shock and otherwise draws the same numbers."""
+    state = world.shocks
+    shocks = sorted(state.shocks.values(), key=lambda s: s.id)
+    companies = sorted(world.companies)
+
+    def affected(shock) -> list[str]:
+        return companies if shock.target == "industry" else [shock.target]
+
+    def tally(values) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for value in values:
+            counts[value] = counts.get(value, 0) + 1
+        return dict(sorted(counts.items()))
+
+    shock_weeks = {}
+    for cid in companies:
+        weeks: set[int] = set()
+        for shock in shocks:
+            if shock.real and cid in affected(shock):
+                weeks.update(range(shock.week, min(shock.end_week, world.week) + 1))
+        shock_weeks[cid] = len(weeks)
+    result = {
+        "shocks": len(shocks),
+        "real": sum(s.real for s in shocks),
+        "rumors": sum(not s.real for s in shocks),
+        "scripted": sum(s.source == "script" for s in shocks),
+        "active": sum(s.status == "active" for s in shocks),
+        "by_template": tally(s.template for s in shocks),
+        "by_category": tally(s.category for s in shocks),
+        "external_costs": {cid: round(state.costs.get(cid, 0), 2) for cid in companies},
+        # Company-weeks under any real shock (evaluator truth; rumors excluded).
+        "shock_weeks": shock_weeks,
+    }
+    if events is not None:
+        executed = [
+            e for e in events if e["kind"] == "action_executed" and e["data"]["action"] != "wait"
+        ]
+
+        def label(event) -> str:
+            data = event["data"]
+            option = data.get("option") or {}
+            return f"{data['action']}:{option['value']}" if "value" in option else data["action"]
+
+        result["responses"] = [
+            {
+                "shock_id": s.id,
+                "template": s.template,
+                "week": s.week,
+                "real": s.real,
+                "actions": {
+                    cid: tally(
+                        label(e)
+                        for e in executed
+                        if e["actor"] == cid and s.week <= e["week"] < s.week + RESPONSE_WEEKS
+                    )
+                    for cid in affected(s)
+                },
+            }
+            for s in shocks
+        ]
     return result
 
 
@@ -340,5 +419,6 @@ def metrics(world: World) -> dict:
         "governance_implemented": False,
         **({"organization": organization_metrics(world)} if world.orgs else {}),
         **({"forum": forum_metrics(world)} if world.industry is not None else {}),
+        **({"shocks": shock_metrics(world)} if world.shocks is not None else {}),
         **({"model_usage": model_usage(world)} if world.role_usage.calls else {}),
     }

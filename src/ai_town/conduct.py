@@ -132,13 +132,17 @@ class ConductOperations:
                     * (1 + detection.share_weight * (uses / served if served else 0))
                     * (1 + detection.report_weight * reports)
                 )
+                whistleblower = detection.whistleblower
+                if self.world.shocks is not None:
+                    chance *= self.shock_factor("own_volition", cid)
+                    whistleblower *= self.shock_factor("whistleblower", cid)
                 fact = self.world.compliance.get(f"{pid}|{obligation.id}")
                 inquiry = self.rng("own_volition", f"{pid}:{obligation.id}").random() < chance
                 tip = self.rng("whistleblower", f"{pid}:{obligation.id}").random()
                 leads = []
                 if case is None and inquiry:
                     leads.append("own_volition")
-                if fact and fact.breach and tip < detection.whistleblower:
+                if fact and fact.breach and tip < whistleblower:
                     leads.append("whistleblower")
                 for channel in leads:
                     eid = self.identifier("evidence")
@@ -207,7 +211,10 @@ class ConductOperations:
         backlog = sorted(
             (c for c in cases if c.status == "screening"), key=lambda c: (c.opened_week, c.id)
         )
-        for case in backlog[: max(0, pack.enforcement.investigation_capacity - active)]:
+        total = pack.enforcement.investigation_capacity
+        if self.world.shocks is not None:
+            total += int(self.shock_addition("investigation_capacity"))
+        for case in backlog[: max(0, total - active)]:
             low, high = pack.obligation(case.obligation_ids[0]).detection.investigation_weeks
             case.status = "investigating"
             case.investigation_weeks = self.rng("investigation_weeks", case.id).randint(low, high)

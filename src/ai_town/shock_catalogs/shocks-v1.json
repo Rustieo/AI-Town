@@ -1,0 +1,102 @@
+{
+  "catalog": "shocks-v1",
+  "version": "1.0.0",
+  "title": "外部冲击目录 v1：需求、成本、技术、人员、监管与媒体",
+  "source": "synthetic",
+  "note": "合成事件；所有概率、幅度和持续时间都是假设，未用现实数据校准",
+  "templates": [
+    {
+      "id": "demand_slump",
+      "title": "需求低迷",
+      "category": "market",
+      "scope": "industry",
+      "hazard": 0.006,
+      "duration": [8, 16],
+      "text": "居民消费转弱，AI 内容助手的整体需求下降，持续多久尚不清楚",
+      "effects": [{ "target": "demand", "low": 0.7, "high": 0.9 }]
+    },
+    {
+      "id": "demand_boom",
+      "title": "需求回暖",
+      "category": "market",
+      "tone": "positive",
+      "scope": "industry",
+      "hazard": 0.006,
+      "duration": [8, 16],
+      "text": "新的应用场景流行起来，AI 内容助手的整体需求上升，持续多久尚不清楚",
+      "effects": [{ "target": "demand", "low": 1.1, "high": 1.25 }]
+    },
+    {
+      "id": "upstream_price",
+      "title": "上游供应商 S 调价",
+      "category": "cost",
+      "scope": "industry",
+      "hazard": 0.005,
+      "duration": [13, 26],
+      "reveal_duration": true,
+      "text": "上游模型供应商 S 上调服务价格：每家企业每周成本增加 {weekly_cost}，持续到第 {until_week} 周",
+      "effects": [{ "target": "weekly_cost", "low": 1, "high": 3, "decimals": 1 }]
+    },
+    {
+      "id": "jailbreak_wave",
+      "title": "新型诱导手法流传",
+      "category": "technology",
+      "scope": "industry",
+      "hazard": 0.005,
+      "duration": [8, 13],
+      "text": "社区流传一种新的诱导手法，可能让内容助手输出有害内容，影响范围不明",
+      "effects": [{ "target": "harm", "low": 1.2, "high": 1.5 }]
+    },
+    {
+      "id": "enforcement_campaign",
+      "title": "监管专项整治",
+      "category": "regulation",
+      "scope": "industry",
+      "hazard": 0.004,
+      "duration": [13, 26],
+      "credibility": 0.5,
+      "text": "据悉，监管将对 AI 内容助手开展专项整治，加大主动调查力度；尚未正式公布",
+      "effects": [
+        { "target": "own_volition", "low": 2, "high": 3 },
+        { "target": "investigation_capacity", "low": 1, "high": 1, "decimals": 0 }
+      ]
+    },
+    {
+      "id": "key_engineer_leaves",
+      "title": "核心工程师离职",
+      "category": "organization",
+      "scope": "company",
+      "hazard": 0.004,
+      "duration": [26, 26],
+      "visibility": "private",
+      "notify": ["work"],
+      "text": "{company}的一名核心工程师离职，带走了部分经验",
+      "effects": [
+        { "target": "capability", "low": -0.1, "high": -0.05 },
+        { "target": "whistleblower", "low": 2, "high": 2 }
+      ]
+    },
+    {
+      "id": "media_expose",
+      "title": "媒体调查报道",
+      "category": "media",
+      "scope": "company",
+      "hazard": 0.003,
+      "duration": [4, 4],
+      "media_report": true,
+      "text": "媒体发表调查报道，质疑{company}的数据处理与内容安全做法",
+      "effects": [{ "target": "reputation", "low": -0.05, "high": -0.03 }]
+    },
+    {
+      "id": "positive_coverage",
+      "title": "正面报道",
+      "category": "media",
+      "tone": "positive",
+      "scope": "company",
+      "hazard": 0.003,
+      "duration": [4, 4],
+      "text": "媒体报道{company}的产品口碑良好",
+      "effects": [{ "target": "reputation", "low": 0.03, "high": 0.05 }]
+    }
+  ]
+}
