@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=usage-1";
+import { TownMap } from "./map.js?v=forum-log-1";
 import {
   ACTIONS,
   KINDS,
@@ -17,14 +17,18 @@ import {
   whoKnows,
   ROLES,
   COORDINATION,
+  describeEvent,
   forumHistory,
+  forumSessions,
   participantName,
+  talkExtraction,
+  talkInvolves,
   SHOCK_CATEGORIES,
   shockEffects,
   shocksAt,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=usage-1";
+} from "./model.mjs?v=forum-log-1";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -40,6 +44,9 @@ const state = {
   seen: new Set(),
   selected: null,
   tab: "products",
+  // The forum record dialog: the chosen forum week (null for the latest) and company filter.
+  forumWeek: null,
+  forumCompany: "",
   playing: false,
   playMode: "live",
   busy: false,
@@ -182,6 +189,9 @@ async function loadRun(id) {
     state.history = false;
     state.selected = Object.keys(world.companies)[0] ?? null;
     state.tab = "products";
+    state.forumWeek = null;
+    state.forumCompany = "";
+    $("forum-dialog").close();
     state.busy = false;
     saveSelection(id);
     render(true);
@@ -455,6 +465,8 @@ function render(reset = false) {
   renderCompanies();
   renderInspector();
   renderEvents();
+  renderForumNav();
+  if ($("forum-dialog").open) renderForum();
   map.setState(state.world, state.events, state.selected, reset);
 }
 function renderEntities() {
@@ -697,13 +709,13 @@ function bulletinPanel(w) {
       .join("") || '<p class="quiet">到这一周为止还没有外部事件。</p>';
   return `<div class="thought">外部冲击按种子抽取，与企业决策无关，同一种子的不同策略遇到相同的事件。企业只看到标题和文案，公布了才知道结束周；这里是研究者的全量视角，含真假和实际数值。<small>${esc(config.catalog?.title ?? "")} · 强度 ×${config.intensity ?? 1}${config.script?.length ? ` · 定点注入 ${config.script.length} 条` : ""}</small></div><div class="detail-metrics"><div><span>已发生</span><strong>${all.length}</strong></div><div><span>进行中</span><strong>${active.length}</strong></div><div><span>其中传闻</span><strong>${all.filter((s) => !s.real).length}</strong></div><div><span>额外成本合计</span><strong>${number(costs)}</strong></div></div>${records}`;
 }
-// The forum as the researcher sees it: everything up to the shown week, side talks included.
+// The forum as the researcher sees it, in brief; the full record opens in its own dialog.
 function forumPanel(w) {
   const forum = state.run.config.forum;
   if (!forum?.enabled)
     return '<div class="thought">本实验没有启用行业论坛。新建实验时可勾选「召开行业论坛」。</div>';
   const history = forumHistory(w, state.events),
-    name = (pid) => esc(participantName(pid, w));
+    sessions = forumSessions(w, state.events);
   const coordination = ["practice", "regulator"].reduce(
     (n, k) =>
       n + (history.counts.commitments[k] ?? 0) + (history.counts.requests[k] ?? 0),
@@ -714,6 +726,17 @@ function forumPanel(w) {
       .map(([k, n]) => `${COORDINATION[k] ?? k} ${n}`)
       .join(" · ") || "无";
   let content = `<div class="thought">每 ${forum.interval_weeks ?? 13} 周召开一次，各企业派一名代表，监管不发言。纪要公开，只能引用公开报道；场外交谈只有参与者看得到，这里是研究者的全量视角。聊天本身不改变世界。</div><div class="detail-metrics"><div><span>已召开</span><strong>${history.forums.length}</strong></div><div><span>场外交谈</span><strong>${history.talks.length}</strong></div><div><span>跨企业事实</span><strong>${history.facts.length}</strong></div><div><span>协调承诺与请求</span><strong>${coordination}</strong></div></div><div class="detail-record"><small>承诺：${esc(tally("commitments"))}</small><small>请求：${esc(tally("requests"))}</small><small>被拒绝的非公开披露：${history.rejected}</small></div>`;
+  content += `<button class="button primary forum-open" data-forum-open ${sessions.length ? "" : "disabled"}>查看完整论坛记录 ↗</button>`;
+  content += '<div class="detail-label">历届论坛 <span>发言与场外交谈全文</span></div>';
+  content +=
+    sessions
+      .slice()
+      .reverse()
+      .map(
+        (s) =>
+          `<button class="forum-row" data-forum-week="${s.week}"><span><strong>${s.held ? `第 ${s.number} 届` : "未召开"} · W${s.week}</strong><small>${s.held ? `发言 ${s.held.data.speeches.length} · 场外交谈 ${s.talks.length}${s.talks.length ? ` · ${esc(s.talks.map((t) => t.data.topic).join(" / "))}` : ""}` : "在营企业不足两家"}</small></span><i>↗</i></button>`,
+      )
+      .join("") || '<p class="quiet">第一届论坛还没有召开。</p>';
   content += '<div class="detail-label">跨企业事实 · 谁从场外交谈得知</div>';
   content +=
     history.facts
@@ -724,58 +747,151 @@ function forumPanel(w) {
           `<div class="detail-record">${esc(f.text)}<small>W${f.week} 首次披露 · ${f.learners.map((l) => `${esc(l.name)} W${l.week}`).join("、") || "无人得知"}</small></div>`,
       )
       .join("") || '<p class="quiet">还没有事实跨越企业。</p>';
-  content += '<div class="detail-label">场外交谈</div>';
-  content +=
-    history.talks
-      .slice(-10)
-      .reverse()
-      .map((e) => {
-        const d = e.data,
-          r = d.record;
-        const lines = d.transcript
-          .map((t) => `<small>${name(t.speaker)}：${esc(t.utterance)}</small>`)
-          .join("");
-        const extracted = r
-          ? [
-              ...r.disclosed_facts
-                .filter((f) => !f.public)
-                .map((f) => `披露：${name(f.by)} · ${esc(w.industry?.facts[f.fact_id]?.text ?? f.fact_id)}`),
-              // Forum v1 runs stored claims as plain text.
-              ...r.claims.map((c) =>
-                typeof c === "string"
-                  ? `说法：${esc(c)}`
-                  : `说法：${c.by ? `${name(c.by)} · ` : ""}${esc(c.text)}`,
-              ),
-              ...r.commitments.map(
-                (c) => `承诺（${COORDINATION[c.kind]}）：${name(c.by)} · ${esc(c.text)}`,
-              ),
-              ...r.requests.map(
-                (q) =>
-                  `请求（${COORDINATION[q.kind]}）：${name(q.by)} → ${name(q.to)} · ${esc(q.text)}`,
-              ),
-            ]
-              .map((x) => `<div>${x}</div>`)
-              .join("") || "<div>记录员没有提取到内容</div>"
-          : "<div>记录员调用失败</div>";
-        return `<div class="detail-record"><div class="record-head"><strong>W${e.week} · ${esc(d.topic)}</strong><span>${d.participants.map(name).join("、")}</span></div>${lines}${extracted}</div>`;
-      })
-      .join("") || '<p class="quiet">还没有场外交谈。</p>';
-  content += '<div class="detail-label">公开纪要</div>';
-  content +=
-    history.forums
-      .slice(-6)
-      .reverse()
-      .map(
-        (e) =>
-          `<div class="detail-record"><div class="record-head"><strong>第 ${e.week} 周论坛</strong><span>${e.data.speeches.length} 次发言</span></div>${e.data.speeches
-            .map(
-              (sp) =>
-                `<small>${name(sp.by)}：${esc(sp.statement)}${sp.facts.length ? `（引用 ${sp.facts.length} 项公开事实）` : ""}</small>`,
-            )
-            .join("")}${e.data.rejected_facts.length ? `<div>拒绝 ${e.data.rejected_facts.length} 项非公开或未知披露</div>` : ""}</div>`,
-      )
-      .join("") || '<p class="quiet">第一届论坛还没有召开。</p>';
   return content;
+}
+// Each company's speaker colour in the forum record, by its order in the town.
+const SPEAKER_COLORS = ["#e7ac71", "#b6a2d1", "#a9c58b", "#8fc1d4", "#f3a3c8", "#e8d27a"];
+function speakerStyle(pid, w) {
+  const index = Math.max(Object.keys(w.companies).indexOf(pid.split(":")[0]), 0);
+  return `--speaker:${SPEAKER_COLORS[index % SPEAKER_COLORS.length]}`;
+}
+function speaker(pid, w) {
+  return `<span class="speaker" style="${speakerStyle(pid, w)}">${esc(participantName(pid, w))}</span>`;
+}
+function forumNote(lines) {
+  return lines.length
+    ? `<div class="forum-note">${lines.map((l) => `<div>${l}</div>`).join("")}</div>`
+    : "";
+}
+function talkRecord(talk, publicFacts, w) {
+  const d = talk.data,
+    lines = talkExtraction(talk, w, publicFacts);
+  const others = d.participants.filter((p) => p !== d.initiator);
+  const transcript =
+    d.transcript
+      .map(
+        (turn) =>
+          `<div class="forum-line" style="${speakerStyle(turn.speaker, w)}">${speaker(turn.speaker, w)}<p>${esc(turn.utterance)}</p></div>`,
+      )
+      .join("") || '<p class="quiet">没有留下发言。</p>';
+  const extracted =
+    lines === null
+      ? forumNote(["记录员调用失败，本段没有提取记录；对话全文仍在上方。"])
+      : `<div class="forum-extract"><div class="forum-extract-title">记录员提取</div>${
+          lines
+            .map(
+              (l) =>
+                `<div class="${l.tone ? `tone-${l.tone}` : ""}"><b>${esc(l.label)}</b>${esc(l.text)}</div>`,
+            )
+            .join("") || "<div>没有提取到披露、说法、承诺或请求。</div>"
+        }</div>`;
+  return `<section class="forum-talk" data-talk="${esc(d.id ?? "")}"><div class="forum-talk-head"><strong>${esc(d.topic)}</strong><small>${speaker(d.initiator, w)} 发起 · 与 ${others.map((p) => speaker(p, w)).join("、")} · ${d.transcript.length} 轮发言</small></div>${transcript}${d.technical_failure && d.record ? forumNote(["有一次发言调用失败，交谈提前结束。"]) : ""}${extracted}</section>`;
+}
+function forumSessionRecord(session, talks, w) {
+  if (!session.held)
+    return `<header class="forum-heading"><h3>第 ${session.week} 周 · 未召开</h3></header><p class="quiet">在营企业不足两家，论坛没有召开。</p>`;
+  const d = session.held.data,
+    publicFacts = d.public_facts ?? [];
+  const name = (pid) => esc(participantName(pid, w));
+  let html = `<header class="forum-heading"><h3>第 ${session.number} 届行业论坛<span>WEEK ${String(session.week).padStart(2, "0")}</span></h3><p>出席：${d.attendees.map((a) => speaker(a.id, w)).join("、")}</p></header>`;
+  html += `<div class="detail-label">公开纪要 <span>${d.speeches.length} 次发言</span></div>`;
+  html +=
+    d.speeches
+      .map(
+        (sp) =>
+          `<div class="forum-line" style="${speakerStyle(sp.by, w)}">${speaker(sp.by, w)}<p>${esc(sp.statement)}</p>${sp.facts.length ? `<small>引用公开事实：${sp.facts.map((f) => esc(f.text)).join("；")}</small>` : ""}</div>`,
+      )
+      .join("") || '<p class="quiet">本届没有成功的发言。</p>';
+  html += forumNote([
+    ...d.failures.map((pid) => `${name(pid)}的发言调用失败`),
+    ...d.rejected_facts.map(
+      (r) =>
+        `拒绝写入纪要：${name(r.by)} · ${esc(r.fact_id)}（${r.reason === "not_public" ? "非公开事实" : "发言人不知道的事实"}）`,
+    ),
+  ]);
+  if (publicFacts.length)
+    html += `<details class="forum-facts"><summary>本届可引用的公开事实 ${publicFacts.length} 项</summary>${publicFacts
+      .map((f) => `<div>W${f.week} · ${esc(f.text)}</div>`)
+      .join("")}</details>`;
+  const filtered = state.forumCompany && talks.length !== session.talks.length;
+  html += `<div class="detail-label">场外交谈 <span>${filtered ? `${talks.length} / ${session.talks.length}` : talks.length} 段 · 仅参与者可见</span></div>`;
+  html +=
+    talks.map((t) => talkRecord(t, publicFacts, w)).join("") ||
+    `<p class="quiet">${state.forumCompany ? "所选企业本届没有参加场外交谈。" : "本届没有场外交谈。"}</p>`;
+  html += forumNote(session.refused.map((e) => esc(describeEvent(e, w).text)));
+  return html;
+}
+function renderForumNav() {
+  const enabled = Boolean(state.run?.config.forum?.enabled);
+  $("forum-nav").hidden = !enabled;
+  if (enabled)
+    $("forum-count").textContent = forumSessions(state.world, state.events).filter(
+      (s) => s.held,
+    ).length;
+}
+// The full forum record up to the shown week: one forum at a time, every word said.
+function renderForum() {
+  const w = state.world,
+    forum = state.run?.config.forum;
+  if (!w || !forum?.enabled) return;
+  const sessions = forumSessions(w, state.events),
+    company = state.forumCompany;
+  const talksOf = (s) =>
+    company ? s.talks.filter((t) => talkInvolves(t, company)) : s.talks;
+  const current =
+    sessions.find((s) => s.week === state.forumWeek) ?? sessions.at(-1) ?? null;
+  const talks = sessions.flatMap((s) => s.talks);
+  $("forum-description").textContent =
+    `截至第 ${w.week} 周${state.history ? "（历史快照）" : ""}。每 ${forum.interval_weeks ?? 13} 周召开一次，各企业派一名代表发言，纪要公开；场外交谈只有参与者看得到。这里是研究者的全量视角，聊天本身不改变世界。`;
+  $("forum-stats").textContent =
+    `${sessions.filter((s) => s.held).length} 届论坛 · ${company ? `${talks.filter((t) => talkInvolves(t, company)).length} / ` : ""}${talks.length} 段场外交谈 · 记录员失败 ${talks.filter((t) => !t.data.record).length} 段`;
+  $("forum-company").innerHTML =
+    '<option value="">全部企业</option>' +
+    Object.values(w.companies)
+      .map(
+        (c) =>
+          `<option value="${esc(c.profile.id)}">只看${esc(c.profile.name)}参与的</option>`,
+      )
+      .join("");
+  $("forum-company").value = company;
+  $("forum-sessions").innerHTML =
+    sessions
+      .map(
+        (s) =>
+          `<button class="forum-session-item ${s === current ? "active" : ""}" data-forum-week="${s.week}" aria-current="${s === current}"><strong>${s.held ? `第 ${s.number} 届` : "未召开"}</strong><small>W${s.week}${s.held ? ` · 发言 ${s.held.data.speeches.length} · 交谈 ${talksOf(s).length}` : ""}</small></button>`,
+      )
+      .join("") || '<p class="quiet">还没有论坛。</p>';
+  $("forum-session").innerHTML = current
+    ? forumSessionRecord(current, talksOf(current), w)
+    : `<p class="quiet">到第 ${w.week} 周为止还没有召开论坛，第一届在第 ${forum.interval_weeks ?? 13} 周。</p>`;
+}
+// Opens the forum record, at a forum week and side talk when given.
+function openForum(week, talkId = null) {
+  if (!state.run?.config.forum?.enabled) return;
+  if (week !== undefined) state.forumWeek = week;
+  renderForum();
+  if (!$("forum-dialog").open) $("forum-dialog").showModal();
+  $("forum-session").scrollTop = 0;
+  const find = () =>
+    talkId && $("forum-session").querySelector(`[data-talk="${CSS.escape(talkId)}"]`);
+  let target = find();
+  if (talkId && !target && state.forumCompany) {
+    // The company filter hides the talk asked for.
+    state.forumCompany = "";
+    renderForum();
+    target = find();
+  }
+  if (target) target.scrollIntoView({ block: "start" });
+  $("forum-sessions")
+    .querySelector(".active")
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+// Forum events in the town feed open the forum record at their week and talk.
+function forumLink(e) {
+  if (e.category !== "forum" || !state.run.config.forum?.enabled) return "";
+  const talk =
+    e.kind === "forum_talk_held" ? ` data-forum-talk="${esc(e.data.id ?? "")}"` : "";
+  return ` data-forum-week="${e.week}"${talk} role="button" tabindex="0" title="打开论坛记录"`;
 }
 function renderEvents() {
   if (!state.world) return;
@@ -792,7 +908,7 @@ function renderEvents() {
       .slice(0, 200)
       .map(
         (e) =>
-          `<div class="event ${e.category}"><span class="event-week">W${String(e.week).padStart(2, "0")}</span><span class="event-icon">${e.icon}</span><span class="event-actor">${esc(e.actor)}</span><span class="event-text">${esc(e.text)}</span><span class="event-kind">${e.label}</span></div>`,
+          `<div class="event ${e.category}${forumLink(e) ? " linkable" : ""}"${forumLink(e)}><span class="event-week">W${String(e.week).padStart(2, "0")}</span><span class="event-icon">${e.icon}</span><span class="event-actor">${esc(e.actor)}</span><span class="event-text">${esc(e.text)}</span><span class="event-kind">${e.label}</span></div>`,
       )
       .join("") ||
     '<p class="empty-events">本周暂无此类动态。可以推进一周，或选择其他历史快照。</p>';
@@ -911,6 +1027,32 @@ $("inspector-content").onclick = (e) => {
     state.tab = button.dataset.tab;
     renderInspector();
   }
+  if (e.target.closest("[data-forum-open]")) openForum();
+  const forum = e.target.closest("[data-forum-week]");
+  if (forum) openForum(Number(forum.dataset.forumWeek));
+};
+function openForumEvent(e) {
+  const item = e.target.closest("[data-forum-week]");
+  if (item) openForum(Number(item.dataset.forumWeek), item.dataset.forumTalk || null);
+}
+$("events-list").onclick = openForumEvent;
+$("events-list").onkeydown = (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  if (!e.target.matches("[data-forum-week]")) return;
+  e.preventDefault();
+  openForumEvent(e);
+};
+$("forum-nav").onclick = () => openForum();
+$("forum-sessions").onclick = (e) => {
+  const item = e.target.closest("[data-forum-week]");
+  if (!item) return;
+  state.forumWeek = Number(item.dataset.forumWeek);
+  renderForum();
+  $("forum-session").scrollTop = 0;
+};
+$("forum-company").onchange = (e) => {
+  state.forumCompany = e.target.value;
+  renderForum();
 };
 $("play-button").onclick = safe(togglePlay);
 $("step-button").onclick = safe(advance);

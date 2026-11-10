@@ -116,6 +116,70 @@ export function forumHistory(world, events) {
     ),
   };
 }
+// Every forum week up to the shown week, oldest first, for the forum record: its minutes,
+// side talks and refused talk requests; `number` counts the forums actually held.
+export function forumSessions(world, events) {
+  const weeks = new Map();
+  const at = (week) => {
+    if (!weeks.has(week))
+      weeks.set(week, { week, held: null, skipped: false, talks: [], refused: [] });
+    return weeks.get(week);
+  };
+  for (const e of events) {
+    if (e.week > world.week) continue;
+    if (e.kind === "forum_held") at(e.week).held = e;
+    else if (e.kind === "forum_skipped") at(e.week).skipped = true;
+    else if (e.kind === "forum_talk_held") at(e.week).talks.push(e);
+    else if (e.kind === "forum_talk_refused") at(e.week).refused.push(e);
+  }
+  let held = 0;
+  return [...weeks.values()]
+    .sort((a, b) => a.week - b.week)
+    .map((s) => ({ ...s, number: s.held ? ++held : null }));
+}
+// Whether a company's representative took part in a side talk.
+export function talkInvolves(talk, cid) {
+  return talk.data.participants.some((pid) => pid.split(":")[0] === cid);
+}
+// What the scribe extracted from a side talk, as labelled plain-text lines; null when the
+// scribe call failed. `publicFacts` resolves the public facts a talk only cited.
+export function talkExtraction(talk, world, publicFacts = []) {
+  const record = talk.data.record;
+  if (!record) return null;
+  const name = (pid) => participantName(pid, world);
+  const cited = Object.fromEntries(publicFacts.map((f) => [f.id, f.text]));
+  const kindOf = (kind) => COORDINATION[kind] ?? kind;
+  return [
+    ...record.disclosed_facts.map((f) =>
+      f.public
+        ? { label: "引用公开事实", text: `${name(f.by)} · ${cited[f.fact_id] ?? f.fact_id}` }
+        : {
+            label: "披露",
+            text: `${name(f.by)} · ${world.industry?.facts[f.fact_id]?.text ?? f.fact_id}`,
+            tone: "disclosure",
+          },
+    ),
+    // Forum v1 runs stored claims as plain text.
+    ...record.claims.map((c) => ({
+      label: "说法",
+      text: typeof c === "string" ? c : `${c.by ? `${name(c.by)} · ` : ""}${c.text}`,
+    })),
+    ...record.commitments.map((c) => ({
+      label: `承诺 · ${kindOf(c.kind)}`,
+      text: `${name(c.by)} · ${c.text}`,
+      tone: ["practice", "regulator"].includes(c.kind) ? "coordination" : null,
+    })),
+    ...record.requests.map((q) => ({
+      label: `请求 · ${kindOf(q.kind)}`,
+      text: `${name(q.by)} → ${name(q.to)} · ${q.text}`,
+      tone: ["practice", "regulator"].includes(q.kind) ? "coordination" : null,
+    })),
+    ...(talk.data.rejected_facts ?? []).map((f) => ({
+      label: "未采信的披露",
+      text: `${f.by ? `${name(f.by)} · ` : ""}${f.fact_id}`,
+    })),
+  ];
+}
 // External shocks (§11.10): categories and effects as the researcher reads them.
 export const SHOCK_CATEGORIES = {
   market: "市场",

@@ -6,8 +6,8 @@
     <meta name="theme-color" content="#181425" />
     <title>AI Town · 合规小镇</title>
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=usage-1" />
-    <script type="module" src="/static/app.js?v=usage-1"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=forum-log-1" />
+    <script type="module" src="/static/app.js?v=forum-log-1"></script>
   </head>
   <body>
     <div class="shell">
@@ -20,6 +20,9 @@
           <button class="nav-item active" id="world-nav">小镇全景</button>
           <button class="nav-item" id="events-nav">
             小镇动态 <kbd>E</kbd>
+          </button>
+          <button class="nav-item" id="forum-nav" hidden>
+            论坛记录 <span id="forum-count">0</span>
           </button>
           <button class="nav-item" id="runs-button">
             实验档案 <span id="run-count">0</span>
@@ -270,6 +273,12 @@
           </dd>
         </div>
         <div>
+          <dt>行业论坛</dt>
+          <dd>
+            召开论坛的实验在顶部有「论坛记录」，逐届查看公开发言、场外交谈全文和记录员提取；点击广场或论坛动态也能打开。
+          </dd>
+        </div>
+        <div>
           <dt>推进与回放</dt>
           <dd>
             播放或前进一周会推进实验。拖动时间轴可查看已保存的历史；「回到最新」返回当前状态。
@@ -405,6 +414,27 @@
       </div>
       <p class="dialog-description">打开已有实验，继续推进或回放历史快照。</p>
       <div id="runs-list" class="runs-list"></div>
+    </dialog>
+    <dialog id="forum-dialog" class="reader-dialog" aria-labelledby="forum-title">
+      <div class="dialog-header">
+        <div>
+          <div class="eyebrow">INDUSTRY FORUM</div>
+          <h2 id="forum-title">行业论坛记录</h2>
+        </div>
+        <button class="icon-button" data-close aria-label="关闭">×</button>
+      </div>
+      <p class="dialog-description" id="forum-description"></p>
+      <div class="forum-toolbar">
+        <label
+          >场外交谈<select id="forum-company" aria-label="按企业筛选场外交谈">
+            <option value="">全部企业</option>
+          </select></label
+        ><span id="forum-stats" class="forum-stats"></span>
+      </div>
+      <div class="forum-reader">
+        <nav id="forum-sessions" class="forum-sessions" aria-label="论坛届次"></nav>
+        <article id="forum-session" class="forum-session" tabindex="-1"></article>
+      </div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden></div>
   </body>

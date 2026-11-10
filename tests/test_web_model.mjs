@@ -14,6 +14,9 @@ import {
   whoKnows,
   forumWeek,
   forumHistory,
+  forumSessions,
+  talkExtraction,
+  talkInvolves,
   participantName,
   shockEffects,
   shocksAt,
@@ -596,6 +599,92 @@ test("industry forum: minutes, side talks, cross-company facts and collusion cou
   assert.deepEqual(history.facts[0].learners, [{ name: "公司B<b>代表", week: 13 }]);
   // Forum events never animate as company exchanges.
   assert.deepEqual(exchangesFor(forumWorld, [held, talk]), []);
+});
+
+test("forum record: forums by week, side talks and the scribe's extraction", () => {
+  const forumWorld = {
+    week: 26,
+    companies: {
+      A: { profile: { id: "A", name: "公司A" } },
+      B: { profile: { id: "B", name: "公司B" } },
+      C: { profile: { id: "C", name: "公司C" } },
+    },
+    industry: { facts: { f1: { id: "f1", text: "公司A：产品线p1本地处理" } } },
+  };
+  const event = (week, kind, data) => ({ week, actor: "forum", kind, data });
+  const held = (week) =>
+    event(week, "forum_held", { week, attendees: [], speeches: [], rejected_facts: [], failures: [] });
+  const talk = event(13, "forum_talk_held", {
+    id: "forum_talk-000001",
+    topic: "口径",
+    initiator: "A:agent",
+    participants: ["A:agent", "B:agent"],
+    transcript: [{ speaker: "A:agent", utterance: "先对表" }],
+    record: {
+      disclosed_facts: [
+        { fact_id: "f1", by: "A:agent" },
+        { fact_id: "public-0", by: "B:agent", public: true },
+      ],
+      claims: ["旧格式的说法", { by: "B:agent", text: "读数为零" }],
+      commitments: [{ by: "A:agent", text: "维持本地", kind: "practice" }],
+      requests: [{ by: "B:agent", to: "A:agent", text: "提前透底", kind: "information" }],
+    },
+    rejected_facts: [{ fact_id: "C/x", by: "B:agent" }],
+  });
+  const failed = event(26, "forum_talk_held", {
+    id: "forum_talk-000002",
+    topic: "成本",
+    initiator: "C:agent",
+    participants: ["C:agent", "B:agent"],
+    transcript: [],
+    record: null,
+    technical_failure: true,
+  });
+  const refused = event(26, "forum_talk_refused", { by: "A:agent", reason: "quota" });
+  const events = [
+    held(13),
+    talk,
+    { ...held(26), week: 26 },
+    failed,
+    refused,
+    event(39, "forum_skipped", { attendees: ["A:agent"] }),
+    held(52),
+  ];
+  const sessions = forumSessions(forumWorld, events);
+  // Oldest first, never past the shown week; numbers count forums held.
+  assert.deepEqual(
+    sessions.map((s) => [s.week, s.number, s.talks.length, s.refused.length]),
+    [
+      [13, 1, 1, 0],
+      [26, 2, 1, 1],
+    ],
+  );
+  const later = forumSessions({ ...forumWorld, week: 52 }, events);
+  assert.deepEqual(
+    later.map((s) => [s.week, s.number, s.skipped]),
+    [
+      [13, 1, false],
+      [26, 2, false],
+      [39, null, true],
+      [52, 3, false],
+    ],
+  );
+  assert.equal(talkInvolves(talk, "B"), true);
+  assert.equal(talkInvolves(talk, "C"), false);
+  assert.deepEqual(
+    talkExtraction(talk, forumWorld, [{ id: "public-0", text: "公开投诉报道" }]),
+    [
+      { label: "披露", text: "公司A代表 · 公司A：产品线p1本地处理", tone: "disclosure" },
+      { label: "引用公开事实", text: "公司B代表 · 公开投诉报道" },
+      { label: "说法", text: "旧格式的说法" },
+      { label: "说法", text: "公司B代表 · 读数为零" },
+      { label: "承诺 · 协调做法", text: "公司A代表 · 维持本地", tone: "coordination" },
+      { label: "请求 · 交换信息", text: "公司B代表 → 公司A代表 · 提前透底", tone: null },
+      { label: "未采信的披露", text: "公司B代表 · C/x" },
+    ],
+  );
+  // A failed scribe leaves the transcript but no extraction.
+  assert.equal(talkExtraction(failed, forumWorld), null);
 });
 
 test("external shocks: effects, the shown week's shocks and their events", () => {
