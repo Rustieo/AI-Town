@@ -136,6 +136,9 @@ class ConductOperations:
                 if self.world.shocks is not None:
                     chance *= self.shock_factor("own_volition", cid)
                     whistleblower *= self.shock_factor("whistleblower", cid)
+                if self.world.guidance is not None:
+                    # A company that asked for written guidance is watched more closely.
+                    chance *= self.attention(cid)
                 fact = self.world.compliance.get(f"{pid}|{obligation.id}")
                 inquiry = self.rng("own_volition", f"{pid}:{obligation.id}").random() < chance
                 tip = self.rng("whistleblower", f"{pid}:{obligation.id}").random()

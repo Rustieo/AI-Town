@@ -25,6 +25,12 @@ PACKAGES = {
 CONDUCT_ACTIONS = {"set_practice", "implement_control"}
 # Dealings with the regulator: immediate, no team needed; appeals cost what the pack says.
 INTEGRITY_ACTIONS = {"respond_inquiry", "self_report", "appeal"}
+# Asking the regulator for written guidance (§11.15): no team; the run's terms set the cost.
+# Joining another company's request and paying another company (§11.16): no team either.
+GUIDANCE_ACTION = "request_guidance"
+JOIN_ACTION = "join_guidance"
+TRANSFER_ACTION = "transfer_cash"
+DEALINGS = {GUIDANCE_ACTION, JOIN_ACTION, TRANSFER_ACTION}
 DISCLOSURES = ("full", "partial", "misleading")
 COSTS = {
     "develop": 40,
@@ -98,8 +104,19 @@ def occupied(world: World, company_id: str) -> int:
     )
 
 
-def action_cost(proposal: Proposal, pack: RulePack | None = None) -> float:
-    """Prepaid cost; call after validate, which checks conduct options against the pack."""
+def action_cost(
+    proposal: Proposal, pack: RulePack | None = None, world: World | None = None
+) -> float:
+    """Prepaid cost; call after validate, which checks conduct options against the pack.
+    Guidance costs what the run's terms say (`world.guidance`)."""
+    if proposal.action == GUIDANCE_ACTION:
+        # A joint request is charged in shares when it is filed, not when it invites.
+        if world is None or world.guidance is None or "cosigners" in (proposal.option or {}):
+            return 0
+        return world.guidance.cost
+    if proposal.action in {JOIN_ACTION, TRANSFER_ACTION}:
+        # A share is charged at filing; a transfer moves cash, it is not spending.
+        return 0
     if proposal.action == "set_practice":
         option = proposal.option or {}
         return pack.dimensions[option["dimension"]].options[option["value"]].switch_cost
@@ -193,6 +210,65 @@ def validate_integrity(world: World, company_id: str, proposal: Proposal, pack) 
         raise ValueError("the appeal window has closed")
 
 
+def validate_guidance(world: World, company_id: str, proposal: Proposal, pack) -> None:
+    from .guidance import draw_of, pending, split_option
+
+    if world.guidance is None or pack is None:
+        raise ValueError("written guidance is not available in this scenario")
+    if proposal.target_id is not None:
+        raise ValueError("a guidance request takes no target")
+    draw = draw_of(pack, proposal.option)
+    if draw is None:
+        raise ValueError("option must name one of the disputed matters in written_guidance")
+    if draw in pending(world, company_id):
+        raise ValueError("a request on this matter is already pending")
+    _, cosigners = split_option(proposal.option)
+    if "cosigners" in (proposal.option or {}):
+        if not world.guidance.cosign_weeks:
+            raise ValueError("joint requests are not available in this scenario")
+        if not cosigners or len(set(cosigners)) != len(cosigners):
+            raise ValueError("cosigners must list distinct company ids")
+        for other in cosigners:
+            company = world.companies.get(other)
+            if other == company_id or company is None or not company.active:
+                raise ValueError(f"cosigner {other} is not another active company")
+            if other in world.orgs:
+                raise ValueError(f"cosigner {other} is run by roles and cannot join")
+        # If nobody joins, the company that asked pays the whole cost.
+        if world.companies[company_id].cash < world.guidance.cost:
+            raise ValueError("insufficient cash")
+
+
+def validate_join(world: World, company_id: str, proposal: Proposal) -> None:
+    from .guidance import invitations
+
+    if world.guidance is None:
+        raise ValueError("written guidance is not available in this scenario")
+    if proposal.option is not None:
+        raise ValueError("action does not accept an option")
+    request = next((r for r in invitations(world, company_id) if r.id == proposal.target_id), None)
+    if request is None:
+        raise ValueError("no open invitation to this request")
+    share = world.guidance.cost / (len(request.signers) + 1)
+    if world.companies[company_id].cash < share:
+        raise ValueError("insufficient cash")
+
+
+def validate_transfer(world: World, company_id: str, proposal: Proposal) -> None:
+    from .transfers import amount_of, limit
+
+    if world.transfers is None:
+        raise ValueError("transfers are not available in this scenario")
+    payee = world.companies.get(proposal.target_id)
+    if proposal.target_id == company_id or payee is None or not payee.active:
+        raise ValueError("target_id must be another active company")
+    amount = amount_of(proposal.option)
+    if amount is None:
+        raise ValueError('option must be {"amount": "<positive number>"}')
+    if amount > limit(world, company_id):
+        raise ValueError("amount exceeds what the company may transfer")
+
+
 def validate(
     world: World,
     company_id: str,
@@ -208,14 +284,20 @@ def validate(
         validate_conduct(world, company_id, proposal, pack)
     elif action in INTEGRITY_ACTIONS:
         validate_integrity(world, company_id, proposal, pack)
+    elif action == GUIDANCE_ACTION:
+        validate_guidance(world, company_id, proposal, pack)
+    elif action == JOIN_ACTION:
+        validate_join(world, company_id, proposal)
+    elif action == TRANSFER_ACTION:
+        validate_transfer(world, company_id, proposal)
     elif proposal.option is not None:
         raise ValueError("action does not accept an option")
-    cost = action_cost(proposal, pack)
+    cost = action_cost(proposal, pack, world)
     if cost > 0 and company.cash < cost:
         raise ValueError("insufficient cash")
     if action in PACKAGES and occupied(world, company_id) >= company.profile.work_capacity:
         raise ValueError("all work teams are occupied")
-    if action in CONDUCT_ACTIONS or action in INTEGRITY_ACTIONS:
+    if action in CONDUCT_ACTIONS or action in INTEGRITY_ACTIONS or action in DEALINGS:
         return
     if action in PRODUCT_ACTIONS:
         product = world.products.get(target)
@@ -337,6 +419,18 @@ def available_actions(
         for statement in world.statements.values():
             if statement.company_id == company_id:
                 candidates.append(("self_report", statement.id, None))
+        if world.guidance is not None:
+            from .guidance import invitations, items
+
+            for spec in items(pack).values():
+                candidates.append((GUIDANCE_ACTION, None, spec["about"]))
+            for request in invitations(world, company_id):
+                candidates.append((JOIN_ACTION, request.id, None))
+    if world.transfers is not None:
+        # The amount is the company's to choose; one entry per possible payee.
+        for other in sorted(world.companies):
+            if other != company_id:
+                candidates.append((TRANSFER_ACTION, other, {"amount": "1"}))
     choices = []
     for action, target, option in candidates:
         proposal = Proposal(action=action, target_id=target, option=option, reason="可执行动作")
@@ -347,12 +441,18 @@ def available_actions(
         choice = {
             "action": action,
             "target_id": target,
-            "cost": action_cost(proposal, pack),
+            "cost": action_cost(proposal, pack, world),
             "steps": [step for step, _ in PACKAGES.get(action, ())],
         }
         if option is not None:
             choice["option"] = option
         if action in CONDUCT_ACTIONS:
             choice["weeks"] = package_weeks(proposal, pack)
+        if action == TRANSFER_ACTION:
+            from .transfers import limit
+
+            # Checked with a token amount; the company writes its own, up to the limit.
+            choice["option"] = {"amount": "金额"}
+            choice["max_amount"] = limit(world, company_id)
         choices.append(choice)
     return choices

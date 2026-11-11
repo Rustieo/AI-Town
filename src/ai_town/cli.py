@@ -66,6 +66,16 @@ def main():
         help="Hold the industry forum every 13 weeks, with side talks between companies",
     )
     run.add_argument(
+        "--guidance",
+        action="store_true",
+        help="Let single-agent companies ask the regulator for written guidance on disputed rules",
+    )
+    run.add_argument(
+        "--transfers",
+        action="store_true",
+        help="Let single-agent companies pay each other, e.g. to honour a forum cost share",
+    )
+    run.add_argument(
         "--intel",
         action="store_true",
         help="Let companies privately hear noisy hints about the rule pack's disputed draws",
@@ -233,6 +243,8 @@ def main():
                 shocks={"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
                 market={"usage_cost": args.usage_cost} if args.usage_cost else {},
                 intel={"enabled": True} if args.intel else {},
+                guidance={"enabled": True} if args.guidance else {},
+                transfers={"enabled": True} if args.transfers else {},
             )
         )
         run_id = service.create(scenario)["id"]

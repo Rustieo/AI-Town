@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=provider-1";
+import { TownMap } from "./map.js?v=joint-1";
 import {
   ACTIONS,
   KINDS,
@@ -29,7 +29,7 @@ import {
   shocksAt,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=provider-1";
+} from "./model.mjs?v=joint-1";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -1006,6 +1006,9 @@ $("new-form").onsubmit = async (e) => {
       ...(form.has("shocks") ? { shocks: { enabled: true } } : {}),
       // Private hints are about a rule pack's disputed draws (§11.12).
       ...(form.has("intel") ? { intel: { enabled: true } } : {}),
+      // Written guidance is about a rule pack's disputed draws as well (§11.15).
+      ...(form.has("guidance") ? { guidance: { enabled: true } } : {}),
+      ...(form.has("transfers") ? { transfers: { enabled: true } } : {}),
       ...(Number(form.get("usage_cost")) > 0
         ? { market: { usage_cost: Number(form.get("usage_cost")) } }
         : {}),

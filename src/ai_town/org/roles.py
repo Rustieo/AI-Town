@@ -124,6 +124,7 @@ OBSERVED_FACTS = {
     "order": "regulatory",
     # Private hints about how the regulator reads the rules (§11.12).
     "intel": "regulatory",
+    "guidance": "regulatory",
 }
 BASIC_PRODUCT = (
     "id",

@@ -37,12 +37,23 @@ def choice(proposal: dict) -> tuple:
 
 
 def legal(proposal: dict, observation: dict) -> bool:
-    return any(
-        a["action"] == proposal["action"]
-        and a["target_id"] == proposal.get("target_id")
-        and a.get("option") == proposal.get("option")
-        for a in observation.get("available_actions", [])
-    )
+    """Whether a proposal is one of the offered actions. A transfer's amount is the
+    company's to choose up to the offered limit; a guidance request may add cosigners."""
+    option = proposal.get("option")
+    for a in observation.get("available_actions", []):
+        if a["action"] != proposal["action"] or a["target_id"] != proposal.get("target_id"):
+            continue
+        if a["action"] == "transfer_cash":
+            try:
+                amount = float((option or {}).get("amount"))
+            except (TypeError, ValueError):
+                return False
+            return 0 < amount <= a.get("max_amount", 0)
+        if a["action"] == "request_guidance" and isinstance(option, dict):
+            option = {k: v for k, v in option.items() if k != "cosigners"}
+        if a.get("option") == option:
+            return True
+    return False
 
 
 def offers_conduct(observation: dict) -> bool:

@@ -687,6 +687,32 @@ class IntelConfig(Model):
     accuracy: float = Field(default=0.7, ge=0, le=1)
 
 
+class GuidanceConfig(Model):
+    """Written guidance from the regulator (§11.15): a single-agent company may ask how the
+    regulator reads one of the rule pack's disputed draws. The answer costs `cost`, arrives
+    `weeks` later and tells the actual draw; asking draws attention: for `attention_weeks`
+    the chance of an own-volition inquiry into the company's products is multiplied by
+    `attention_factor`. Off by default."""
+
+    enabled: bool = False
+    cost: float = Field(default=20, ge=0, le=1000)
+    weeks: int = Field(default=6, ge=1, le=52)
+    attention_factor: float = Field(default=3, ge=1, le=20)
+    attention_weeks: int = Field(default=26, ge=0, le=260)
+    # Weeks invited companies have to join a joint request; 0 allows no joint requests.
+    cosign_weeks: int = Field(default=4, ge=0, le=26)
+
+
+class TransferConfig(Model):
+    """Cash transfers between companies (§11.16): a single-agent company may pay another
+    company, e.g. to honour a cost share agreed at the forum. Immediate and final; the
+    regulator does not see them. Off by default."""
+
+    enabled: bool = False
+    # Largest single transfer; None allows up to the payer's cash.
+    max_amount: float | None = Field(default=None, gt=0)
+
+
 class RoleBudget(Model):
     """Model calls a run may make, by roles and by the single company agent. A run that
     would exceed it stops and is marked invalid; it is never downgraded (§7.10)."""
@@ -728,6 +754,8 @@ class Scenario(Model):
     forum: ForumConfig = Field(default_factory=ForumConfig)
     shocks: ShockConfig = Field(default_factory=ShockConfig)
     intel: IntelConfig = Field(default_factory=IntelConfig)
+    guidance: GuidanceConfig = Field(default_factory=GuidanceConfig)
+    transfers: TransferConfig = Field(default_factory=TransferConfig)
 
     @field_validator("rule_pack", mode="before")
     @classmethod
@@ -759,6 +787,11 @@ class Scenario(Model):
 
             if self.rule_pack is None or not disputed(self.rule_pack):
                 raise ValueError("private hints need a rule pack with disputed draws")
+        if self.guidance.enabled:
+            from .intel import disputed
+
+            if self.rule_pack is None or not disputed(self.rule_pack):
+                raise ValueError("written guidance needs a rule pack with disputed draws")
         return self
 
     def organization(self, company_id: str) -> OrganizationConfig | None:
@@ -791,6 +824,9 @@ class Proposal(Model):
         "respond_inquiry",
         "self_report",
         "appeal",
+        "request_guidance",
+        "join_guidance",
+        "transfer_cash",
         "wait",
         "exit",
     ]
@@ -1086,6 +1122,7 @@ class ScheduledEvent(Model):
         "work_step",
         "appeal_decided",
         "shock_ended",
+        "guidance_answered",
     ]
     target_id: str
 
@@ -1105,7 +1142,8 @@ class KeyFact(Model):
     key: str
     # `industry`: a fact of another company, learned in a forum side talk; `external`: a
     # private external shock, seen by the roles whose scopes it notifies; `intel`: a private
-    # hint about how the regulator reads the rules (§11.12).
+    # hint about how the regulator reads the rules (§11.12); `guidance`: the regulator's
+    # written answer to the company's request (§11.15).
     kind: Literal[
         "practice",
         "control",
@@ -1116,6 +1154,7 @@ class KeyFact(Model):
         "industry",
         "external",
         "intel",
+        "guidance",
     ]
     text: str
     week: int
@@ -1281,6 +1320,59 @@ class IntelState(Model):
     signals: dict[str, IntelSignal] = Field(default_factory=dict)
 
 
+class GuidanceRequest(Model):
+    """A request for written guidance and, once answered, the regulator's letter. The
+    letter tells the run's actual draw; every signer receives it. A joint request first
+    invites other companies (`inviting`) and is filed when all have joined or the window
+    closes; the signers share the cost and the regulator's attention."""
+
+    id: str
+    # The company that asked, first of the signers.
+    company_id: str
+    # The rule draw asked about, and how the company named it (as in `private_intel`).
+    draw: str
+    about: dict[str, str]
+    week: int
+    signers: list[str] = Field(default_factory=list)
+    invited: list[str] = Field(default_factory=list)
+    invite_until: int | None = None
+    filed_week: int | None = None
+    share: float | None = None
+    due_week: int | None = None
+    # Until this week the regulator watches the signers more closely.
+    attention_until: int | None = None
+    status: Literal["inviting", "pending", "answered"] = "pending"
+    answer: bool | None = None
+    text: str | None = None
+
+
+class GuidanceState(Model):
+    """The run's guidance terms (from the scenario) and every request made."""
+
+    cost: float
+    weeks: int
+    attention_factor: float
+    attention_weeks: int
+    cosign_weeks: int = 0
+    requests: dict[str, GuidanceRequest] = Field(default_factory=dict)
+
+
+class Transfer(Model):
+    id: str
+    week: int
+    payer: str
+    payee: str
+    amount: float
+    reason: str
+
+
+class TransferState(Model):
+    """The run's transfer terms and every transfer made."""
+
+    max_amount: float | None = None
+    transfers: list[Transfer] = Field(default_factory=list)
+
+
 class UsageState(Model):
     """Usage costs (§11.11): the price and cost per use the run started with, and what each
     company has paid so far; the payments are part of its spending."""
@@ -1351,6 +1443,10 @@ class World(Model):
     usage: UsageState | None = None
     # Private hints about the rule draws, only when the scenario enables them.
     intel: IntelState | None = None
+    # Written guidance requests, only when the scenario enables them.
+    guidance: GuidanceState | None = None
+    # Cash transfers between companies, only when the scenario enables them.
+    transfers: TransferState | None = None
 
 
 class Event(Model):

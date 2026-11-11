@@ -45,6 +45,8 @@ uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --or
 uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --usage-cost 0.13 --output data/usage.json
 # 加入随机事件（外部冲击），--shock-intensity 调整发生概率
 uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --shocks --output data/shocks.json
+# 允许单一 Agent 企业向监管申请书面意见（规则策略不会申请；用大模型策略才有意义）
+uv run ai-town run --strategy rules --weeks 52 --rule-pack cross-border-v1 --guidance --output data/guidance.json
 # 各企业私下听到关于争议规则的口风，并在论坛上交换
 uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --forum --intel --output data/intel.json
 # 自定义 JSON 场景（优先于其他场景参数）、导出、角色效度检验
@@ -84,6 +86,10 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 **多角色组织（M5，§7、§11.8）**：CEO、工程负责人、安全/合规官，各有目标、考核、性格和权限，信息按角色分隔。内核登记关键事实并追踪“谁何时通过什么得知”，只接受发送者确实知道的披露。协议包括汇报、上报、会议、审批、监管问询和自由交谈；不实陈述按知情情况分为故意、仅起草人知情和信息断层。角色由规则替身或模型驱动。
 
 **行业论坛（§7.5、§11.9、§11.13）**：默认关闭。每 13 周各企业派一名代表公开发言（只能引用公开事实），并可发起跨企业场外交谈；交谈要从发起人想弄清的一个问题开始，最多 4 轮。每句话由说话人自己列出记录在案的内容：告诉对方的事实编号（内核核对说话人确实知道，再把原文交给对方）、说法、承诺和请求（按协调做法、协调监管口径、交换信息分类），每类最多 3 条；自由文本只是文本，不算知识传播。跨企业事实登记为 `IndustryFact`。`metrics.forum` 给出届数、知识传播、声明的串通计数和重复率，只计数，不判断承诺是否兑现。协议版本 `forum-v5`：v1 的交谈大多是重复的状态汇报，v4 改为问答形式；v1–v4 由中立记录员事后从对话里提取披露，会把没说的事实记成已披露并真的告诉对手，v5 去掉了记录员。
+
+**申请书面意见（§11.15）**：默认关闭，需要场景包。单一 Agent 企业可用 `request_guidance` 就一项争议规则（R-46 是否管远程访问、传输影响评估是否被认可）向监管申请书面意见：当即付 20，6 周后收到真实的正式答复；代价是此后 26 周监管对该企业主动立案调查的概率乘以 3。答复只有本企业收到，可在论坛上原文交给别家，于是一家花钱、承担关注，别家可以搭便车。组织角色暂不能申请；规则策略和 `utility` 不申请，开关两组结果相同。`metrics.guidance` 给出申请、答复、论坛传出和被关注期间的立案。
+
+**联合行动（§11.16）**：默认关闭。开启书面意见后，申请可加 `cosigners` 邀请别家联合申请，被邀请方在一个决策间隔内用 `join_guidance` 加入，提交时签署方平摊费用，答复和监管关注都落到每一家。开启 `transfers` 后，企业可用 `transfer_cash` 向别家付款（立即到账、不可撤回、监管看不到），论坛上约定的分摊因此能真正兑现或违约。组织角色暂不参与；规则策略和 `utility` 不使用，开关两组结果相同。`metrics.transfers` 给出笔数、总额和各企业净额。
 
 **离线编码（§11.13）**：`ai-town code-talks` 在运行结束后用模型给导出文件里的场外交谈编码：发起人的问题是否得到回答、没声明的协调、与说话人自己事实矛盾的陈述、在文字中说出的事实。每条编码必须逐字引用说话人的原话，引用不到或说话人并不掌握的事实一律丢弃。结果单独存放，不写回运行，出错只影响分析，不影响世界。
 
@@ -152,6 +158,8 @@ src/ai_town/
   replay.py        离线回放（L1 检查）
   coding.py        论坛场外交谈的离线编码
   intel.py         私下消息（争议规则的带噪声口风）
+  guidance.py      向监管申请书面意见（含联合申请）
+  transfers.py     企业间转账
   settings.py      .env 配置
   anonymity.py     现实名称检查
   observations.py  企业观察白名单、公开执法记录、摘要与长度上限

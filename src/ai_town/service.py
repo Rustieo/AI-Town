@@ -8,11 +8,16 @@ from .agents import PROMPT_VERSION, SYSTEM_PROMPT, Agent, DeepSeekAgent, RuleAge
 from .anonymity import leaks
 from .evaluation import (
     forum_metrics,
+    guidance_metrics,
     intel_metrics,
     metrics,
     organization_metrics,
     shock_metrics,
+    transfer_metrics,
 )
+from .guidance import GUIDANCE_VERSION, JOINT_NOTE
+from .guidance import NOTE as GUIDANCE_NOTE
+from .guidance import TEXTS as GUIDANCE_TEXTS
 from .intel import INTEL_VERSION, TEXTS
 from .kernel import Kernel
 from .llm import BudgetExceeded, request_settings
@@ -25,6 +30,8 @@ from .rulepack import digest
 from .settings import Settings
 from .shocks import SHOCK_VERSION, catalog_digest
 from .storage import ConflictError, Store
+from .transfers import NOTE as TRANSFER_NOTE
+from .transfers import TRANSFER_VERSION
 from .utility import UtilityAgent
 
 # Bump whenever saved runs could not continue faithfully under the current mechanics.
@@ -75,6 +82,10 @@ def check_anonymity(scenario: Scenario) -> None:
     if scenario.intel.enabled:
         # Every wording a private hint can take.
         found += leaks([list(texts) for texts in TEXTS.values()])
+    if scenario.guidance.enabled:
+        found += leaks([GUIDANCE_NOTE, JOINT_NOTE, *GUIDANCE_TEXTS.values()])
+    if scenario.transfers.enabled:
+        found += leaks(TRANSFER_NOTE)
     if found:
         raise ValueError(
             "scenario names real-world entities a model could recall: "
@@ -167,6 +178,18 @@ class TownService:
             "intel": (
                 {"version": INTEL_VERSION, **scenario.intel.model_dump(exclude={"enabled"})}
                 if scenario.intel.enabled
+                else None
+            ),
+            # Written guidance from the regulator (§11.15), when enabled.
+            "guidance": (
+                {"version": GUIDANCE_VERSION, **scenario.guidance.model_dump(exclude={"enabled"})}
+                if scenario.guidance.enabled
+                else None
+            ),
+            # Cash transfers between companies (§11.16), when enabled.
+            "transfers": (
+                {"version": TRANSFER_VERSION, "max_amount": scenario.transfers.max_amount}
+                if scenario.transfers.enabled
                 else None
             ),
             # §7.9: rule stand-ins are checked here; model roles need `ai-town validity`.
@@ -277,6 +300,20 @@ class TownService:
                 raise ConflictError(
                     "run was created with other private hints. Replay it or create a new run"
                 )
+            if (
+                scenario.guidance.enabled
+                and (run["metadata"].get("guidance") or {}).get("version") != GUIDANCE_VERSION
+            ):
+                raise ConflictError(
+                    "run was created with other written guidance. Replay it or create a new run"
+                )
+            if (
+                scenario.transfers.enabled
+                and (run["metadata"].get("transfers") or {}).get("version") != TRANSFER_VERSION
+            ):
+                raise ConflictError(
+                    "run was created with other transfers. Replay it or create a new run"
+                )
             kernel = Kernel(
                 scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)
             )
@@ -312,6 +349,10 @@ class TownService:
             result["shocks"] = shock_metrics(world, events)
         if world.intel is not None:
             result["intel"] = intel_metrics(world, events)
+        if world.guidance is not None:
+            result["guidance"] = guidance_metrics(world)
+        if world.transfers is not None:
+            result["transfers"] = transfer_metrics(world)
         return {
             "run": self.store.get(run_id),
             "state": world.model_dump(),

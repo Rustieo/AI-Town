@@ -24,6 +24,9 @@ export const ACTIONS = {
   respond_inquiry: "答复问询",
   self_report: "更正陈述",
   appeal: "提起申诉",
+  request_guidance: "申请书面意见",
+  join_guidance: "加入联合申请",
+  transfer_cash: "向企业转账",
   wait: "观察市场",
   exit: "退出经营",
 };
@@ -771,6 +774,39 @@ export function describeEvent(event, world, pack = null) {
       category = "external";
       label = "外部事件";
       icon = "—";
+      break;
+    case "guidance_requested": {
+      // Filed: alone, or jointly with the companies that signed, each paying its share.
+      const signers = (d.signers ?? []).map((s) => world?.companies?.[s]?.profile.name ?? s);
+      text = `${signers.length > 1 ? `与${signers.slice(1).join("、")}联合` : ""}向监管申请书面意见${d.share != null ? `（每家 ${d.share}）` : ""}，预计第 ${d.due_week} 周答复；监管关注至第 ${d.attention_until} 周`;
+      category = "external";
+      label = "书面意见";
+      icon = "✎";
+      break;
+    }
+    case "guidance_invited":
+      text = `邀请${(d.invited ?? []).map((s) => world?.companies?.[s]?.profile.name ?? s).join("、")}联合申请书面意见，第 ${d.invite_until} 周前可加入`;
+      category = "external";
+      label = "联合行动";
+      icon = "✎";
+      break;
+    case "guidance_joined":
+      text = `加入联合申请 ${d.request_id}`;
+      category = "external";
+      label = "联合行动";
+      icon = "✎";
+      break;
+    case "cash_transferred":
+      text = `向${world?.companies?.[d.payee]?.profile.name ?? d.payee}转账 ${number(d.amount)}：${d.reason}`;
+      category = "external";
+      label = "联合行动";
+      icon = "¥";
+      break;
+    case "guidance_answered":
+      text = d.text;
+      category = "external";
+      label = "书面意见";
+      icon = "✉";
       break;
     case "intel_received":
       // The researcher's view: whether the hint is accurate is evaluator data.

@@ -855,3 +855,43 @@ test("forum v5: the speakers' declared record, with no judged question", () => {
   // No scribe judged the question, so it is not counted as unrecorded either.
   assert.deepEqual(forumHistory(forumWorld, [talk]).outcomes, {});
 });
+
+test("written guidance: the request and the regulator's letter are described", () => {
+  const w = { week: 7, companies: { A: { profile: { name: "公司A" } } } };
+  const requested = describeEvent(
+    { week: 1, actor: "A", kind: "guidance_requested", data: { due_week: 7, attention_until: 27 } },
+    w,
+  );
+  assert.equal(requested.label, "书面意见");
+  assert.match(requested.text, /第 7 周答复.*第 27 周/);
+  const answered = describeEvent(
+    {
+      week: 7,
+      actor: "regulator",
+      kind: "guidance_answered",
+      data: { company_id: "A", text: "监管书面答复：……" },
+    },
+    w,
+  );
+  assert.equal(answered.category, "external");
+  assert.match(answered.text, /监管书面答复/);
+});
+
+test("joint actions: invitations, joins, joint filings and transfers are described", () => {
+  const w = {
+    week: 6,
+    companies: {
+      A: { profile: { name: "公司A" } },
+      B: { profile: { name: "公司B" } },
+      C: { profile: { name: "公司C" } },
+    },
+  };
+  const ev = (actor, kind, data) => describeEvent({ week: 6, actor, kind, data }, w);
+  assert.match(ev("A", "guidance_invited", { invited: ["B", "C"], invite_until: 5 }).text, /邀请公司B、公司C联合申请/);
+  assert.equal(ev("B", "guidance_joined", { request_id: "g1" }).label, "联合行动");
+  assert.match(
+    ev("A", "guidance_requested", { signers: ["A", "B"], share: 10, due_week: 12, attention_until: 32 }).text,
+    /与公司B联合向监管申请书面意见（每家 10）/,
+  );
+  assert.match(ev("C", "cash_transferred", { payee: "A", amount: 10, reason: "按约分摊" }).text, /向公司A转账 10：按约分摊/);
+});

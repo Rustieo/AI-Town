@@ -6,6 +6,7 @@ Every `known_by` entry names the event or message it came from, so it can be tra
 Disclosures in free text alone do not count: this under-counts information flow.
 """
 
+from ..guidance import guidance_facts
 from ..intel import intel_facts
 from ..models import KeyFact, Learning, OrgState, RulePack, World
 from ..workflows import product_line
@@ -87,6 +88,9 @@ def wanted(world: World, company_id: str, pack: RulePack | None) -> dict[str, di
     if world.intel is not None and pack is not None:
         # Every private hint the company heard holds as a fact of what it heard (§11.12).
         facts |= intel_facts(world, company_id, pack)
+    if world.guidance is not None:
+        # The regulator's written answers the company received (§11.15).
+        facts |= guidance_facts(world, company_id)
     return facts
 
 

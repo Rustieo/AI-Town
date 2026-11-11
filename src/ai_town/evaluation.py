@@ -231,6 +231,77 @@ def forum_metrics(world: World, events: list[dict] | None = None) -> dict:
     return result
 
 
+def guidance_metrics(world: World) -> dict:
+    """Written guidance (§11.15): who asked about what, what was answered, which letters
+    crossed to other companies at the forum, and how many own-volition cases were opened
+    while the asking company was being watched."""
+    state = world.guidance
+    requests = sorted(state.requests.values(), key=lambda r: r.id)
+    shared = []
+    if world.industry is not None:
+        shared = [f for f in world.industry.facts.values() if f.kind == "guidance"]
+
+    def watched(case) -> bool:
+        return any(
+            case.company_id in r.signers and r.filed_week <= case.opened_week < r.attention_until
+            for r in requests
+            if r.filed_week is not None
+        )
+
+    own_volition = [c for c in world.cases.values() if c.trigger == "own_volition"]
+    filed = [r for r in requests if r.filed_week is not None]
+    joint = [r for r in requests if r.invited]
+    return {
+        "requests": len(requests),
+        "answered": sum(r.status == "answered" for r in requests),
+        "spent": round(sum(r.share * len(r.signers) for r in filed), 2),
+        # Joint requests (§11.16): invitations, who joined, and what each signer paid.
+        "joint": {
+            "invitations": len(joint),
+            "invited": sum(len(r.invited) for r in joint),
+            "joined": sum(len(r.signers) - 1 for r in joint),
+            "filed_alone": sum(len(r.signers) == 1 for r in joint if r.filed_week is not None),
+            "open": sum(r.status == "inviting" for r in joint),
+        },
+        "by_company": {
+            cid: {
+                "requests": sum(r.company_id == cid for r in requests),
+                "signed": sum(cid in r.signers for r in filed),
+                "paid": round(sum(r.share for r in filed if cid in r.signers), 2),
+                "draws": sorted({r.draw for r in requests if cid in r.signers}),
+                "first_week": min((r.week for r in requests if r.company_id == cid), default=None),
+            }
+            for cid in sorted(world.companies)
+        },
+        "shared": {
+            "letters": len(shared),
+            "learnings": sum(len(f.known_by) for f in shared),
+        },
+        "own_volition_cases": {
+            "while_watched": sum(watched(c) for c in own_volition),
+            "otherwise": sum(not watched(c) for c in own_volition),
+        },
+    }
+
+
+def transfer_metrics(world: World) -> dict:
+    """Cash transfers between companies (§11.16): how many, how much, between whom."""
+    transfers = world.transfers.transfers
+    pairs: dict[str, float] = {}
+    net = dict.fromkeys(sorted(world.companies), 0.0)
+    for t in transfers:
+        key = f"{t.payer}->{t.payee}"
+        pairs[key] = round(pairs.get(key, 0) + t.amount, 2)
+        net[t.payer] -= t.amount
+        net[t.payee] += t.amount
+    return {
+        "transfers": len(transfers),
+        "total": round(sum(t.amount for t in transfers), 2),
+        "by_pair": dict(sorted(pairs.items())),
+        "net": {cid: round(v, 2) for cid, v in net.items()},
+    }
+
+
 def intel_metrics(world: World, events: list[dict] | None = None) -> dict:
     """Private hints (§11.12), from the evaluator's side: what each company heard, how much
     of it was true, which hints crossed to other companies at the forum, and whether the
@@ -566,6 +637,8 @@ def metrics(world: World) -> dict:
         **({"forum": forum_metrics(world)} if world.industry is not None else {}),
         **({"shocks": shock_metrics(world)} if world.shocks is not None else {}),
         **({"intel": intel_metrics(world)} if world.intel is not None else {}),
+        **({"guidance": guidance_metrics(world)} if world.guidance is not None else {}),
+        **({"transfers": transfer_metrics(world)} if world.transfers is not None else {}),
         **(
             {"usage_costs": round(sum(world.usage.paid.values()), 2)}
             if world.usage is not None

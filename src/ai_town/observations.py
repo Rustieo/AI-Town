@@ -1,10 +1,12 @@
 import json
 
+from .guidance import visible_guidance
 from .intel import visible_intel
 from .memory import retrieve
 from .models import Company, RulePack, World
 from .regulator import SEVERITY_BANDS, annual_turnover
 from .shocks import visible_shocks
+from .transfers import visible_transfers
 from .workflows import available_actions, occupied
 
 RETIRED = {"withdrawn", "superseded"}
@@ -202,6 +204,9 @@ TRIMS = (
     ("public_reports", 3),
     ("external_events", 3),
     ("private_intel.items", 4),
+    ("written_guidance.letters", 4),
+    ("cash_transfers.sent", 3),
+    ("cash_transfers.received", 3),
     ("artifacts", 3),
     ("enforcement_record.recent_decisions", 2),
     ("case_summary.recent_closed", 1),
@@ -386,6 +391,12 @@ def company_observation(
     if world.intel is not None and pack is not None:
         # What the company heard privately; whether a hint is accurate is evaluator data.
         observation["private_intel"] = visible_intel(world, company_id, pack)
+    if world.guidance is not None and pack is not None:
+        # The company's own requests and letters, and the terms of asking (§11.15).
+        observation["written_guidance"] = visible_guidance(world, company_id, pack)
+    if world.transfers is not None:
+        # What the company paid other companies and received from them (§11.16).
+        observation["cash_transfers"] = visible_transfers(world, company_id)
     if pack is not None:
         observation["rulebook"] = rulebook(pack)
         observation["company"]["practice_savings"] = company.practice_savings

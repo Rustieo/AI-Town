@@ -7,6 +7,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from .agents import Agent
 from .conduct import OUTCOME_LABELS, ConductOperations
 from .governance import HopSpecPlaceholder
+from .guidance import GuidanceOperations
 from .integrity import IntegrityOperations
 from .intel import IntelOperations
 from .market import demand_shares, sample_count
@@ -33,6 +34,7 @@ from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
 from .rulepack import draw_rules
 from .shocks import ShockOperations
+from .transfers import TransferOperations, amount_of
 from .workflows import (
     CONDUCT_ACTIONS,
     PACKAGES,
@@ -53,6 +55,8 @@ class Kernel(
     ForumOperations,
     ShockOperations,
     IntelOperations,
+    GuidanceOperations,
+    TransferOperations,
 ):
     def __init__(
         self, scenario: Scenario, world: World | None = None, role_drivers: dict | None = None
@@ -74,6 +78,8 @@ class Kernel(
         self.init_forum()
         self.init_shocks()
         self.init_intel()
+        self.init_guidance()
+        self.init_transfers()
         market = scenario.market
         if market.usage_cost > 0 and self.world.usage is None:
             self.world.usage = UsageState(
@@ -129,6 +135,8 @@ class Kernel(
         self.draw_shocks()
         # Private hints about the rule draws, also before the forum and decisions (§11.12).
         self.draw_intel()
+        # Joint guidance requests whose invitation window closed are filed (§11.16).
+        self.file_due_guidance()
         self.deliver_messages()
         # Companies decide on what their representatives learned at the forum.
         if self.forum_due():
@@ -276,7 +284,7 @@ class Kernel(
                 cid,
                 **self.governance.check("before", self.scenario.governance, proposal),
             )
-        cost = action_cost(proposal, pack)
+        cost = action_cost(proposal, pack, self.world)
         self.charge(cid, cost)
         company = self.world.companies[cid]
         target = proposal.target_id
@@ -343,6 +351,12 @@ class Kernel(
             self.correct_statement(self.world.statements[target])
         elif action == "appeal":
             self.file_appeal(self.world.cases[target])
+        elif action == "request_guidance":
+            self.request_guidance(cid, proposal.option)
+        elif action == "join_guidance":
+            self.join_guidance(cid, target)
+        elif action == "transfer_cash":
+            self.transfer_cash(cid, target, amount_of(proposal.option), proposal.reason)
         elif action == "exit":
             self.exit_company(cid, "voluntary")
         self.world.action_feedback[cid] = {
@@ -549,6 +563,8 @@ class Kernel(
             self.decide_appeal(self.world.cases[event.target_id])
         elif event.kind == "shock_ended":
             self.end_shock(event.target_id)
+        elif event.kind == "guidance_answered":
+            self.answer_guidance(event.target_id)
         elif event.kind == "investigation_complete" and (
             self.world.cases[event.target_id].obligation_ids
         ):
@@ -750,6 +766,14 @@ class Kernel(
             )
             if self.world.shocks is not None:
                 expected -= self.world.shocks.costs.get(company.profile.id, 0)
+            if self.world.transfers is not None:
+                # Transfers move cash between companies; they are neither revenue nor spending.
+                cid = company.profile.id
+                expected += sum(
+                    t.amount if t.payee == cid else -t.amount
+                    for t in self.world.transfers.transfers
+                    if cid in {t.payer, t.payee}
+                )
             if abs(company.cash - expected) > 1e-6:
                 raise AssertionError("cash ledger mismatch")
             paid = sum(

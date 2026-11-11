@@ -505,7 +505,7 @@ class OrganizationOperations(KnowledgeOperations):
             "id": item.id,
             "role": item.role,
             "proposal": item.proposal.model_dump(),
-            "cost": action_cost(item.proposal, self.scenario.rule_pack),
+            "cost": action_cost(item.proposal, self.scenario.rule_pack, self.world),
             "needs": item.needs,
         }
 
