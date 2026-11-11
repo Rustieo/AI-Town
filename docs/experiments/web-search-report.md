@@ -20,7 +20,7 @@ uv run python scripts/compare_web.py
 再 open，之后提交原有结构化决策。每轮默认至多 4 次工具操作，本实验设为 2。
 每个 HTTP 请求和重试均占用 max_calls 总预算，模型 token 另计；错误、来源与实际阅读文本进审计。
 关闭开关保留原请求正文与规则策略行为。请求协议升级为 deepseek-request-v4-web，旧模型运行只能回放。
-设计、隔离约束及安全边界详见 [设计文档 §14](../obligation-layer-design.md#14-企业联网知识工具2026-11-03)。
+设计、隔离约束及安全边界原在设计文档 §14，该文档已删除（最后一版见 git 历史中的 `cfd56fa`）；实现见 `src/ai_town/llm.py` 的联网工具部分。
 
 ## 实验设计与开发中发现
 
