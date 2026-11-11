@@ -5,7 +5,25 @@ from pathlib import Path
 
 from .models import Scenario, default_roles
 from .service import TownService
-from .settings import Settings
+from .settings import PROVIDERS, Settings
+
+
+def model_options(parser) -> None:
+    """Which provider and model serve the requests; .env (AI_TOWN_PROVIDER, ..._MODEL) by
+    default."""
+    parser.add_argument(
+        "--provider",
+        choices=sorted(PROVIDERS),
+        help="Model provider; default AI_TOWN_PROVIDER in .env, else deepseek",
+    )
+    parser.add_argument("--model", help="Model name at the provider, e.g. google/gemma-4-31b-it")
+
+
+def model_settings(args) -> Settings:
+    settings = Settings.from_env(getattr(args, "provider", None))
+    if getattr(args, "model", None):
+        settings = replace(settings, model=args.model)
+    return settings
 
 
 def main():
@@ -14,12 +32,14 @@ def main():
     serve = commands.add_parser("serve", help="Start local FastAPI service")
     serve.add_argument("--port", type=int, default=8000)
     run = commands.add_parser("run", help="Create and complete a simulation")
+    # "deepseek" is the model strategy, served by the configured provider (--provider).
     run.add_argument("--strategy", choices=["rules", "utility", "deepseek"], default="deepseek")
+    model_options(run)
     run.add_argument(
         "--web-search",
         action="store_true",
         default=None,
-        help="启用 DeepSeek search/open 联网工具（产生真实费用）",
+        help="启用 DeepSeek search/open 联网工具（产生真实费用；只支持 deepseek 供应商）",
     )
     run.add_argument("--weeks", type=int, default=16)
     run.add_argument("--seed", type=int, default=42)
@@ -44,6 +64,11 @@ def main():
         "--forum",
         action="store_true",
         help="Hold the industry forum every 13 weeks, with side talks between companies",
+    )
+    run.add_argument(
+        "--intel",
+        action="store_true",
+        help="Let companies privately hear noisy hints about the rule pack's disputed draws",
     )
     run.add_argument(
         "--usage-cost",
@@ -86,6 +111,20 @@ def main():
     replay.add_argument("--max-calls", type=int, help="Stop after this many model requests")
     replay.add_argument("--workers", type=int, default=4, help="Decisions requested at once")
     replay.add_argument("--output", type=Path)
+    model_options(replay)
+    code = commands.add_parser(
+        "code-talks",
+        help="Code the forum side talks of an export with a model, offline; nothing is written back",
+    )
+    code.add_argument("export_file", type=Path, help="JSON written by run --output or export")
+    code.add_argument("--output", type=Path, required=True)
+    code.add_argument("--max-calls", type=int, help="Stop after this many model requests")
+    code.add_argument("--workers", type=int, default=4, help="Talks coded at once")
+    code.add_argument("--limit", type=int, help="Only the first N side talks")
+    code.add_argument(
+        "--thinking", choices=["enabled", "disabled"], default="enabled", help="Coder thinking"
+    )
+    model_options(code)
     export = commands.add_parser("export")
     export.add_argument("run_id")
     export.add_argument("--output", type=Path, required=True)
@@ -95,12 +134,37 @@ def main():
 
         uvicorn.run("ai_town.api:create_app", factory=True, host="127.0.0.1", port=args.port)
         return
+    if args.command == "code-talks":
+        from .coding import code_talks
+
+        settings = model_settings(args)
+        if not settings.api_key:
+            raise SystemExit(f"Set {settings.key_name} in .env to code side talks")
+
+        def write(report):
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+
+        report = code_talks(
+            json.loads(args.export_file.read_text(encoding="utf-8")),
+            settings,
+            args.max_calls,
+            args.thinking,
+            args.limit,
+            args.workers,
+            on_progress=write,
+        )
+        write(report)
+        print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
+        return
     if args.command == "replay":
         from .replay import replay as replay_decisions
 
-        settings = Settings.from_env()
+        settings = model_settings(args)
         if not settings.api_key:
-            raise SystemExit("Set DEEPSEEK_API_KEY in .env to replay decisions")
+            raise SystemExit(f"Set {settings.key_name} in .env to replay decisions")
 
         def save(report):
             if args.output:
@@ -122,7 +186,7 @@ def main():
         save(report)
         print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
         return
-    settings = Settings.from_env()
+    settings = model_settings(args)
     if args.command == "run" and args.web_search:
         settings = replace(settings, web_search=True)
     service = TownService(settings)
@@ -165,17 +229,10 @@ def main():
                     for company in args.organization
                 ],
                 role_budget={"max_calls": args.max_calls, "max_tokens": args.max_model_tokens},
-                # Model representatives need the model scribe for their side talks.
-                forum={
-                    "enabled": True,
-                    "scribe_driver": "llm"
-                    if args.strategy == "deepseek" or args.role_driver == "llm"
-                    else "rules",
-                }
-                if args.forum
-                else {},
+                forum={"enabled": True} if args.forum else {},
                 shocks={"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
                 market={"usage_cost": args.usage_cost} if args.usage_cost else {},
+                intel={"enabled": True} if args.intel else {},
             )
         )
         run_id = service.create(scenario)["id"]

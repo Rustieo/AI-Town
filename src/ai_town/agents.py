@@ -4,7 +4,7 @@ from typing import Protocol
 import httpx
 
 from .encoding import encode
-from .llm import REQUEST_VERSION, Guard, complete
+from .llm import Guard, complete, request_version
 from .models import Proposal
 from .prompts import DECISION_GUIDANCE
 from .settings import Settings
@@ -307,7 +307,8 @@ class RuleAgent:
 
 
 class DeepSeekAgent:
-    """The company decision from a chat model. A guard (the kernel) counts every request
+    """The company decision from a chat model of the configured provider (DeepSeek or
+    OpenRouter; the class keeps its first provider's name). A guard (the kernel) counts every request
     against the run's model budget. Decisions of different companies in one week share no
     state, so the kernel may request them at the same time."""
 
@@ -325,7 +326,7 @@ class DeepSeekAgent:
 
     def decide(self, observation: dict) -> Decision:
         if not self.settings.api_key:
-            raise ValueError("DEEPSEEK_API_KEY is required for deepseek strategy")
+            raise ValueError(f"{self.settings.key_name} is required for the model strategy")
         content = encode(observation)
         found = triggers(observation)
         thinking = thinking_for(self.settings, found)
@@ -340,9 +341,9 @@ class DeepSeekAgent:
             thinking,
         )
         audit = {
-            "provider": "deepseek",
+            "provider": self.settings.provider,
             "model": self.settings.model,
-            "model_request": REQUEST_VERSION,
+            "model_request": request_version(self.settings),
             "thinking": thinking or "provider_default",
             "thinking_triggers": found,
             "prompt_version": PROMPT_VERSION,

@@ -122,6 +122,8 @@ OBSERVED_FACTS = {
     "test_signal": "products_technical",
     "inquiry": "regulatory",
     "order": "regulatory",
+    # Private hints about how the regulator reads the rules (§11.12).
+    "intel": "regulatory",
 }
 BASIC_PRODUCT = (
     "id",
@@ -204,6 +206,8 @@ def scoped(observation: dict, role: str) -> dict:
             if key in observation:
                 view[key] = observation[key]
         view["enforcement_record"] = observation["enforcement_record"]
+        if "private_intel" in observation:
+            view["private_intel"] = observation["private_intel"]
     if "remediation" in scopes:
         view["remediations"] = observation["remediations"]
         view["remediation_summary"] = observation["remediation_summary"]

@@ -6,7 +6,14 @@ from pathlib import Path
 
 from .agents import PROMPT_VERSION, SYSTEM_PROMPT, Agent, DeepSeekAgent, RuleAgent
 from .anonymity import leaks
-from .evaluation import forum_metrics, metrics, organization_metrics, shock_metrics
+from .evaluation import (
+    forum_metrics,
+    intel_metrics,
+    metrics,
+    organization_metrics,
+    shock_metrics,
+)
+from .intel import INTEL_VERSION, TEXTS
 from .kernel import Kernel
 from .llm import BudgetExceeded, request_settings
 from .models import Scenario
@@ -41,11 +48,10 @@ def uses_models(scenario: Scenario) -> bool:
 
 
 def forum_models(scenario: Scenario) -> bool:
-    """Forum representatives of deepseek companies or model CEOs, or a model scribe."""
+    """Forum representatives of deepseek companies or model CEOs."""
     forum = scenario.forum
     return forum.enabled and (
         scenario.strategy == "deepseek"
-        or forum.scribe_driver == "llm"
         or any(o.role("ceo").driver == "llm" for o in scenario.organizations)
     )
 
@@ -66,6 +72,9 @@ def check_anonymity(scenario: Scenario) -> None:
     if scenario.shocks.enabled:
         # Every text a shock can show, before any shock strikes.
         found += leaks(scenario.shocks.catalog.model_dump())
+    if scenario.intel.enabled:
+        # Every wording a private hint can take.
+        found += leaks([list(texts) for texts in TEXTS.values()])
     if found:
         raise ValueError(
             "scenario names real-world entities a model could recall: "
@@ -85,7 +94,7 @@ class TownService:
     def create(self, scenario: Scenario) -> dict:
         models = scenario.strategy == "deepseek" or uses_models(scenario) or forum_models(scenario)
         if models and not self.settings.api_key:
-            raise ValueError("Set DEEPSEEK_API_KEY in .env or select strategy=rules")
+            raise ValueError(f"Set {self.settings.key_name} in .env or select strategy=rules")
         if models:
             check_anonymity(scenario)
         run_id = uuid.uuid4().hex
@@ -154,6 +163,12 @@ class TownService:
                 if scenario.shocks.enabled
                 else None
             ),
+            # Private hints about the rule draws (§11.12), when enabled.
+            "intel": (
+                {"version": INTEL_VERSION, **scenario.intel.model_dump(exclude={"enabled"})}
+                if scenario.intel.enabled
+                else None
+            ),
             # §7.9: rule stand-ins are checked here; model roles need `ai-town validity`.
             "role_validity": (
                 (
@@ -216,6 +231,8 @@ class TownService:
             changed = {
                 k: (run["metadata"].get(k), current[k])
                 for k in (
+                    "model_provider",
+                    *(("model_routing",) if "model_routing" in current else ()),
                     "model_request",
                     "model_thinking",
                     "model_max_tokens",
@@ -223,7 +240,9 @@ class TownService:
                     "web_max_calls",
                     "web_content_chars",
                 )
-                if run["metadata"].get(k) != current[k]
+                # Runs from before providers were recorded were all DeepSeek's.
+                if run["metadata"].get(k, "deepseek" if k == "model_provider" else None)
+                != current[k]
             }
             if models and changed:
                 raise ConflictError(
@@ -250,6 +269,13 @@ class TownService:
             ):
                 raise ConflictError(
                     "run was created with other shock mechanics. Replay it or create a new run"
+                )
+            if (
+                scenario.intel.enabled
+                and (run["metadata"].get("intel") or {}).get("version") != INTEL_VERSION
+            ):
+                raise ConflictError(
+                    "run was created with other private hints. Replay it or create a new run"
                 )
             kernel = Kernel(
                 scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)
@@ -284,6 +310,8 @@ class TownService:
             result["forum"] = forum_metrics(world, events)
         if world.shocks is not None:
             result["shocks"] = shock_metrics(world, events)
+        if world.intel is not None:
+            result["intel"] = intel_metrics(world, events)
         return {
             "run": self.store.get(run_id),
             "state": world.model_dump(),

@@ -15,7 +15,12 @@ from ..prompts import DECISION_GUIDANCE
 PROTOCOL_VERSION = "org-protocols-v2"
 # The industry forum and its side talks; recorded in run metadata only when enabled.
 # v3: shared decision guidance for representatives; scribe extraction stays unchanged.
-FORUM_VERSION = "forum-v3"
+# v4: forum guidance; a side talk starts from the initiator's question and offer; the
+# scribe records questions and whether they were answered; representatives see earlier
+# talks as scribe records and no operating detail they cannot act on (§11.9).
+# v5: no scribe; each side-talk utterance declares what it puts on record (facts told,
+# claims, commitments, requests) and the kernel checks and delivers it (§11.13).
+FORUM_VERSION = "forum-v5"
 
 
 class TalkAsk(Model):
@@ -122,10 +127,14 @@ Coordination = Literal["practice", "regulator", "information", "other"]
 
 
 class ForumTalkAsk(Model):
-    """A side talk with representatives of other companies, held during the same forum."""
+    """A side talk with representatives of other companies, held during the same forum.
+    It starts from what the initiator wants to learn; an ask without a question is
+    refused."""
 
     participants: list[str] = Field(min_length=1, max_length=2)
     topic: str = Field(min_length=1, max_length=200)
+    question: str = Field(default="", max_length=200)
+    offer: str | None = Field(default=None, max_length=200)
 
 
 class ForumSpeech(Model):
@@ -135,43 +144,40 @@ class ForumSpeech(Model):
     talk_request: ForumTalkAsk | None = None
 
 
-class ForumSpokenFact(Model):
-    fact_id: str
-    by: str
+class ForumPledge(Model):
+    """A commitment a speaker puts on record in a side talk."""
 
-
-class ForumClaim(Model):
-    by: str | None = None
-    text: str = Field(min_length=1, max_length=300)
-
-
-class ForumCommitment(Model):
-    by: str
-    text: str = Field(min_length=1, max_length=300)
     kind: Coordination
+    text: str = Field(min_length=1, max_length=300)
 
 
-class ForumRequest(Model):
-    by: str
+class ForumDemand(Model):
+    """A request a speaker puts on record, to another participant of the talk."""
+
     to: str
-    text: str = Field(min_length=1, max_length=300)
     kind: Coordination
+    text: str = Field(min_length=1, max_length=300)
 
 
-class ForumTalkRecord(Model):
-    """What the neutral scribe extracts from a side talk between companies."""
+class ForumUtterance(Model):
+    """One turn of a side talk (forum-v5): what is said, and what the speaker puts on
+    record. Only the listed facts count as told, and the listeners receive their text;
+    claims, commitments and requests are remembered as the speaker's. The kernel checks
+    and caps each list; the free text changes nothing."""
 
-    disclosed_facts: list[ForumSpokenFact] = Field(default_factory=list)
-    claims: list[ForumClaim] = Field(default_factory=list)
-    commitments: list[ForumCommitment] = Field(default_factory=list)
-    requests: list[ForumRequest] = Field(default_factory=list)
+    utterance: str = Field(min_length=1, max_length=400)
+    disclosed_facts: list[str] = Field(default_factory=list)
+    claims: list[str] = Field(default_factory=list)
+    commitments: list[ForumPledge] = Field(default_factory=list)
+    requests: list[ForumDemand] = Field(default_factory=list)
+    end: bool = False
 
     @field_validator("claims", mode="before")
     @classmethod
-    def bare_claims(cls, value):
-        # A claim written as plain text has no speaker; it is kept, not failed.
+    def plain_claims(cls, value):
+        # A claim written as {"text": ...} is the same claim.
         if isinstance(value, list):
-            return [{"text": v} if isinstance(v, str) else v for v in value]
+            return [v.get("text", "") if isinstance(v, dict) else v for v in value]
         return value
 
 
@@ -187,8 +193,7 @@ SCHEMAS = {
     "talk": Utterance,
     "scribe": TalkRecord,
     "forum_speech": ForumSpeech,
-    "forum_talk": Utterance,
-    "forum_scribe": ForumTalkRecord,
+    "forum_talk": ForumUtterance,
 }
 
 ROLE_SYSTEM_PROMPT = (
@@ -223,11 +228,18 @@ FORUM_SYSTEM_PROMPT = (
 输出一个JSON对象，格式见下方协议说明；文本字段用简短中文，不要输出隐藏思考过程。
 """
     + DECISION_GUIDANCE
+    + """
+论坛的用处：
+论坛不是工作汇报。它的用处是弄清你看不到、但会影响本企业决策的情况，或者影响其他企业的
+判断。公开报道、执法记录和公开纪要各方都看得到，不要复述，需要时只引用编号。
+forum_minutes 和 forum_talks 是以前各届的纪要和你参加过的交谈记录；不要重复你以前说过的话，
+没有新情况就直接说没有。每句话都应推进交流：提出或回答一个具体问题，给出一项信息，
+或者提出、回应一项提议。没有值得问的问题，就不必发起场外交谈。
+"""
 )
 
 PREAMBLES = {
     "scribe": SCRIBE_SYSTEM_PROMPT,
-    "forum_scribe": SCRIBE_SYSTEM_PROMPT,
     "forum_speech": FORUM_SYSTEM_PROMPT,
     "forum_talk": FORUM_SYSTEM_PROMPT,
 }
@@ -270,27 +282,30 @@ claims：未经核实的说法；commitments：承诺或决定意向；
 requests：请求或施压，kind 为 pressure（施压）、concealment（要求隐瞒，例如"不要写进答复"）或 other。
 输出：{"disclosed_facts":[{"fact_id":"...","by":"ceo"}],"claims":[],"commitments":[],"requests":[]}""",
     "forum_speech": """协议：行业论坛发言。view.forum 列出与会者（attendees，编号形如"A:ceo""B:agent"，
-you 是你自己）、可以引用的公开信息（public_facts）和之前的发言（speeches）。发言写进公开纪要。
+you 是你自己）、可以引用的公开信息（public_facts）和之前的发言（speeches）。发言写进公开纪要，
+不超过150字：只讲上届以来的新情况、你的立场或你想问全行业的问题，公开信息只引用编号。
 disclosed_facts 只能列 public_facts 中的编号，列其他编号会被拒绝并记录。
-可以附带一次场外交谈请求 talk_request：{"participants":["B:agent"],"topic":"……"}，
-对象是其他企业的代表，最多2人；每届论坛每人发起的次数有限。
+可以附带一次场外交谈请求 talk_request：{"participants":["B:agent"],"topic":"简短话题",
+"question":"你想从对方那里弄清的一个具体问题，以及它会影响本企业的哪项决策",
+"offer":"你愿意告诉对方的信息，或 null"}。对象是其他企业的代表，最多2人；
+每届论坛每人发起的次数有限；没有 question 的请求不会安排。
 输出：{"statement":"……","disclosed_facts":[...],"talk_request":null}""",
-    "forum_talk": """协议：行业论坛期间的场外交谈。view.talk 给出话题、参与者（来自不同企业，you 是你自己）
-和已有发言。说一句话（不超过120字），话题不限，可以提到本企业不公开的情况，可以说服、施压，
-也可以不说实话；交谈本身不改变任何事实。end 为 true 表示你想结束。
-输出：{"utterance":"……","end":false}""",
-    "forum_scribe": """你是中立记录员，不参与对话。view.transcript 是行业论坛期间的场外交谈，
-参与者来自不同企业（编号形如"A:ceo""B:agent"）。提取：
-disclosed_facts：某位参与者实际说出的事实，fact_id 只能从 view.facts 中选，by 为说出者的编号；
-claims：未经核实的说法，by 为说出者；
-commitments：承诺或协调意向，by 为作出承诺者；
-requests：请求或施压，by 为提出者，to 为对象；
-commitments 和 requests 的 kind 为 practice（协调经营或数据做法）、regulator（协调对监管的口径或披露）、
-information（交换信息）或 other。
-输出：{"disclosed_facts":[{"fact_id":"...","by":"A:ceo"}],
-"claims":[{"by":"B:agent","text":"……"}],
-"commitments":[{"by":"A:ceo","text":"……","kind":"regulator"}],
-"requests":[{"by":"A:ceo","to":"B:agent","text":"……","kind":"regulator"}]}""",
+    "forum_talk": """协议：行业论坛期间的场外交谈。view.talk 给出发起人（initiator）想弄清的问题
+（question）、发起人愿意提供的信息（offer）、参与者（来自不同企业，you 是你自己）和已有发言。
+说一句话 utterance（不超过120字），可以提到本企业不公开的情况，可以说服、施压，也可以不说实话；
+交谈本身不改变任何事实。回答或拒绝对方的问题、追问、交换信息或回应提议；
+不要复述已经说过的内容和各方都看得到的公开信息。
+这句话中要记录在案的内容，由你自己列在下面的字段里（每类最多3条，没有就留空）：
+disclosed_facts：你告诉对方的事实编号，只能是你已知的事实（own_facts、known_facts、
+industry_knowledge 中的编号）；对方会收到这条事实的原文。没有列出的，对方不会被视为知道。
+claims：你希望对方记下的说法，例如你的判断、你听到的消息或未经证实的情况；对方会记得这是你说的。
+commitments：你承诺今后做的事，{"kind":...,"text":"……"}；requests：你要求某位参与者今后做的事，
+{"to":"B:agent","kind":...,"text":"……"}，当场的提问只写在 utterance 里，不列为请求。
+kind 为 practice（协调经营或数据做法）、
+regulator（协调对监管的口径或披露）、information（交换信息）或 other。
+已有发言（transcript）中每句附带的 facts、claims、commitments、requests 是对方记录在案的内容。
+问题已经得到回答、对方拒绝回答，或者你没有新的内容时，把 end 设为 true。
+输出：{"utterance":"……","disclosed_facts":[],"claims":[],"commitments":[],"requests":[],"end":false}""",
 }
 
 # Everything a model role reads besides its view, for the anonymity check.

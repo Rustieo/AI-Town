@@ -1,4 +1,5 @@
-"""Situational thinking: when a model call is sent with thinking on (`DEEPSEEK_THINKING=situational`).
+"""Situational thinking: when a model call is sent with thinking on
+(`<PROVIDER>_THINKING=situational`, e.g. `DEEPSEEK_THINKING` or `OPENROUTER_THINKING`).
 
 Thinking is switched on by the situation the decision-maker is in, never by what a quick
 answer proposed. Otherwise the question "is a restricted practice worth it?" would itself

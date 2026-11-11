@@ -1,9 +1,17 @@
-"""One structured request to the DeepSeek Chat Completions API, shared by the single
-company agent and model-driven roles.
+"""One structured request to a Chat Completions API, shared by the single company agent,
+model-driven roles, forum representatives and the offline tools.
+
+Two providers (settings.PROVIDERS): DeepSeek, and OpenRouter, which routes one model name
+to upstream providers. They differ in three places: the thinking switch (DeepSeek
+`thinking`, OpenRouter `reasoning`), the routing preferences OpenRouter takes (`provider`:
+only upstreams that honour every parameter sent, no prompt retention unless allowed, and
+optionally a fixed upstream order and quantizations), and how usage is reported (OpenRouter
+reports cached tokens, the upstream that served and the cost). Each has its own request
+version, so a run continues only with the provider it started with.
 
 Sampling is the provider's default: the request sends no temperature and no reasoning
 effort, and `max_tokens` only when configured. Thinking stays the provider's default unless
-`DEEPSEEK_THINKING` turns it on, off, or by situation (thinking.py); the caller passes the
+`<PROVIDER>_THINKING` turns it on, off, or by situation (thinking.py); the caller passes the
 switch for each call. The text of the request comes from encoding.py. The run metadata
 records all of this (`request_settings`), and a run continues only under the same settings.
 
@@ -31,10 +39,16 @@ from .thinking import THINKING_POLICY
 
 # v7: capability-only web guidance; decision policy belongs to the agent prompts.
 REQUEST_VERSION = "deepseek-request-v7-agent-guidance"
+# OpenRouter: reasoning switch, routing preferences, usage with the upstream and cost.
+OPENROUTER_REQUEST_VERSION = "openrouter-request-v1"
 OUTPUT_ATTEMPTS = 2
 FATAL_STATUS = {400, 401, 402, 403, 404, 413, 422}
-# DeepSeek ends a completion this way when it ran out of capacity mid-generation.
-TRANSIENT_FINISH = {"insufficient_system_resource"}
+# DeepSeek ends a completion this way when it ran out of capacity mid-generation;
+# OpenRouter, when the upstream failed mid-generation.
+TRANSIENT_FINISH = {
+    "deepseek": {"insufficient_system_resource"},
+    "openrouter": {"error"},
+}
 
 
 class BudgetExceeded(Exception):
@@ -75,10 +89,44 @@ class Tally:
                     self.usage[key] = self.usage.get(key, 0) + value
 
 
-def usage_of(payload: dict) -> dict:
-    """Token counts of one response, with DeepSeek's cache and reasoning breakdown."""
+def request_version(settings: Settings) -> str:
+    return OPENROUTER_REQUEST_VERSION if settings.provider == "openrouter" else REQUEST_VERSION
+
+
+def routing(settings: Settings) -> dict:
+    """OpenRouter's provider preferences for every request of a run. Only upstreams that
+    support every parameter sent (JSON output, the reasoning switch) may serve; a fixed
+    order of upstreams allows no fallback to others."""
+    preferences: dict = {"require_parameters": True, "data_collection": settings.data_collection}
+    if settings.upstreams:
+        preferences |= {"order": list(settings.upstreams), "allow_fallbacks": False}
+    if settings.quantizations:
+        preferences["quantizations"] = list(settings.quantizations)
+    return preferences
+
+
+def usage_of(payload: dict, provider: str = "deepseek") -> dict:
+    """Token counts of one response, with the cache and reasoning breakdown. From
+    OpenRouter also the upstream that served (in `served_model`, "model@upstream") and the
+    cost it charged."""
     usage = payload.get("usage") or {}
     details = usage.get("completion_tokens_details") or {}
+    if provider == "openrouter":
+        prompt = int(usage.get("prompt_tokens") or 0)
+        cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+        served = payload.get("model")
+        if served and payload.get("provider"):
+            served = f"{served}@{payload['provider']}"
+        return {
+            "prompt_tokens": prompt,
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "cache_hit_tokens": cached,
+            "cache_miss_tokens": prompt - cached,
+            "reasoning_tokens": int(details.get("reasoning_tokens") or 0),
+            "served_model": served,
+            "system_fingerprint": payload.get("system_fingerprint"),
+            "cost": float(usage.get("cost") or 0),
+        }
     return {
         "prompt_tokens": int(usage.get("prompt_tokens") or 0),
         "completion_tokens": int(usage.get("completion_tokens") or 0),
@@ -122,8 +170,14 @@ def complete(
     }
     if settings.max_tokens is not None:
         body["max_tokens"] = settings.max_tokens
+    openrouter = settings.provider == "openrouter"
     if thinking is not None:
-        body["thinking"] = {"type": thinking}
+        if openrouter:
+            body["reasoning"] = {"enabled": thinking == "enabled"}
+        else:
+            body["thinking"] = {"type": thinking}
+    if openrouter:
+        body["provider"] = routing(settings)
     web = WebSession(settings, guard) if settings.web_search else None
     if web:
         body.pop("response_format", None)
@@ -153,8 +207,11 @@ def complete(
                     break
                 response.raise_for_status()
                 payload = response.json()
+                if openrouter and payload.get("error") and not payload.get("choices"):
+                    # An upstream failure relayed with status 200.
+                    raise httpx.RemoteProtocolError("upstream_error")
                 if payload.get("usage"):
-                    usage = usage_of(payload)
+                    usage = usage_of(payload, settings.provider)
                     attempt["usage"] = usage
                     if guard is not None:
                         guard.after_model_call(usage)
@@ -162,7 +219,7 @@ def complete(
                 choice = payload["choices"][0]
                 finish = choice.get("finish_reason")
                 attempt["finish_reason"] = finish
-                if finish in TRANSIENT_FINISH:
+                if finish in TRANSIENT_FINISH[settings.provider]:
                     raise httpx.RemoteProtocolError(f"finish_reason={finish}")
                 message = choice["message"]
                 if web and message.get("tool_calls"):
@@ -220,7 +277,9 @@ def request_settings(settings: Settings) -> dict:
         "web_search": settings.web_search,
         "web_max_calls": settings.web_max_calls,
         "web_content_chars": settings.web_content_chars,
-        "model_request": REQUEST_VERSION,
+        "model_request": request_version(settings),
+        "model_provider": settings.provider,
+        **({"model_routing": routing(settings)} if settings.provider == "openrouter" else {}),
         "model_temperature": "provider_default",
         "model_thinking": (
             THINKING_POLICY

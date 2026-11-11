@@ -507,8 +507,10 @@ class ForumConfig(Model):
     # Side talks a representative may start per forum, and the size of each talk.
     side_talk_initiations: int = Field(default=1, ge=0, le=3)
     side_talk_max_participants: int = Field(default=3, ge=2, le=3)
-    side_talk_max_turns: int = Field(default=6, ge=1, le=20)
-    # The neutral scribe of side talks; the same in every group.
+    # 6 until forum-v4: a talk is a question and its answer, not a round of statements.
+    side_talk_max_turns: int = Field(default=4, ge=1, le=20)
+    # The neutral scribe of side talks up to forum-v4. Forum-v5 has none; the field is kept
+    # so that saved scenarios still load.
     scribe_driver: Literal["rules", "llm"] = "rules"
 
 
@@ -672,6 +674,19 @@ class ShockConfig(Model):
         return self
 
 
+class IntelConfig(Model):
+    """Private hints about this run's disputed rule draws (§11.12): each week every active
+    company may privately hear how the regulator reads a disputed option or whether it
+    accepts a control; a hint is true with `accuracy`. The draws and the world stay as they
+    are, so only what companies know changes. Off by default."""
+
+    enabled: bool = False
+    # Chance per company and week of hearing one hint.
+    weekly_chance: float = Field(default=0.06, ge=0, le=1)
+    # Chance that a hint tells the run's actual draw; otherwise it tells the opposite.
+    accuracy: float = Field(default=0.7, ge=0, le=1)
+
+
 class RoleBudget(Model):
     """Model calls a run may make, by roles and by the single company agent. A run that
     would exceed it stops and is marked invalid; it is never downgraded (§7.10)."""
@@ -712,6 +727,7 @@ class Scenario(Model):
     role_budget: RoleBudget = Field(default_factory=RoleBudget)
     forum: ForumConfig = Field(default_factory=ForumConfig)
     shocks: ShockConfig = Field(default_factory=ShockConfig)
+    intel: IntelConfig = Field(default_factory=IntelConfig)
 
     @field_validator("rule_pack", mode="before")
     @classmethod
@@ -729,13 +745,6 @@ class Scenario(Model):
         orgs = [o.company_id for o in self.organizations]
         if len(set(orgs)) != len(orgs) or not set(orgs) <= {c.id for c in self.companies}:
             raise ValueError("organizations must name distinct configured companies")
-        # Organizations send their CEO; single-agent companies a delegate of their strategy.
-        forum = self.forum
-        models = self.strategy == "deepseek" or any(
-            o.role("ceo").driver == "llm" for o in self.organizations
-        )
-        if forum.enabled and forum.side_talk and models and forum.scribe_driver != "llm":
-            raise ValueError("side talks with model representatives need forum.scribe_driver llm")
         shocks = self.shocks
         for item in shocks.script if shocks.catalog is not None else []:
             scope = shocks.catalog.template(item.template).scope
@@ -745,6 +754,11 @@ class Scenario(Model):
                 raise ValueError(f"{item.template} needs a configured company as its target")
             if item.week > self.weeks:
                 raise ValueError(f"shock {item.template} is injected after the last week")
+        if self.intel.enabled:
+            from .intel import disputed
+
+            if self.rule_pack is None or not disputed(self.rule_pack):
+                raise ValueError("private hints need a rule pack with disputed draws")
         return self
 
     def organization(self, company_id: str) -> OrganizationConfig | None:
@@ -1090,9 +1104,18 @@ class KeyFact(Model):
     id: str
     key: str
     # `industry`: a fact of another company, learned in a forum side talk; `external`: a
-    # private external shock, seen by the roles whose scopes it notifies.
+    # private external shock, seen by the roles whose scopes it notifies; `intel`: a private
+    # hint about how the regulator reads the rules (§11.12).
     kind: Literal[
-        "practice", "control", "decision", "test_signal", "inquiry", "order", "industry", "external"
+        "practice",
+        "control",
+        "decision",
+        "test_signal",
+        "inquiry",
+        "order",
+        "industry",
+        "external",
+        "intel",
     ]
     text: str
     week: int
@@ -1239,6 +1262,25 @@ class ShockState(Model):
     costs: dict[str, float] = Field(default_factory=dict)
 
 
+class IntelSignal(Model):
+    """A private hint a company heard (§11.12). The company sees the week, what it is about,
+    what it claims and the text; whether it is accurate is evaluator data."""
+
+    id: str
+    week: int
+    company_id: str
+    # The rule draw it is about, e.g. "interpretation:R-46:remote_access".
+    draw: str
+    # What the hint says the draw is: covered / accepted when True.
+    claim: bool
+    accurate: bool
+    text: str
+
+
+class IntelState(Model):
+    signals: dict[str, IntelSignal] = Field(default_factory=dict)
+
+
 class UsageState(Model):
     """Usage costs (§11.11): the price and cost per use the run started with, and what each
     company has paid so far; the payments are part of its spending."""
@@ -1307,6 +1349,8 @@ class World(Model):
     shocks: ShockState | None = None
     # Usage costs, only when the market charges for each use.
     usage: UsageState | None = None
+    # Private hints about the rule draws, only when the scenario enables them.
+    intel: IntelState | None = None
 
 
 class Event(Model):

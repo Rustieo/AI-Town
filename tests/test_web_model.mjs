@@ -687,6 +687,58 @@ test("forum record: forums by week, side talks and the scribe's extraction", () 
   assert.equal(talkExtraction(failed, forumWorld), null);
 });
 
+test("forum v4: the initiator's question, every question asked and their fate", () => {
+  const forumWorld = {
+    week: 13,
+    companies: {
+      A: { profile: { id: "A", name: "公司A" } },
+      B: { profile: { id: "B", name: "公司B" } },
+    },
+    industry: { facts: {} },
+  };
+  const talk = (id, question, record) => ({
+    week: 13,
+    actor: "forum",
+    kind: "forum_talk_held",
+    data: {
+      id,
+      topic: "口径",
+      question,
+      offer: "我方做法",
+      initiator: "A:agent",
+      participants: ["A:agent", "B:agent"],
+      transcript: [],
+      record,
+      rejected_facts: [],
+    },
+  });
+  const empty = { disclosed_facts: [], claims: [], commitments: [], requests: [] };
+  const answered = talk("t1", "怎么答", {
+    ...empty,
+    questions: [
+      { by: "A:agent", to: "B:agent", text: "怎么答", status: "answered" },
+      { by: "B:agent", to: null, text: "你们呢", status: "declined" },
+    ],
+    question_outcome: "answered",
+  });
+  assert.deepEqual(talkExtraction(answered, forumWorld), [
+    { label: "发起人的问题", text: "已回答", tone: "answered" },
+    { label: "提问 · 已回答", text: "公司A代表 → 公司B代表 · 怎么答" },
+    { label: "提问 · 被拒绝", text: "公司B代表 · 你们呢" },
+  ]);
+  // The scribe left the outcome out; talks before v4 have no question line at all.
+  const unjudged = talk("t2", "成本多少", { ...empty });
+  assert.deepEqual(talkExtraction(unjudged, forumWorld), [
+    { label: "发起人的问题", text: "记录员未判断", tone: null },
+  ]);
+  assert.deepEqual(talkExtraction(talk("t3", undefined, { ...empty }), forumWorld), []);
+  const failed = talk("t4", "有无问询", null);
+  assert.deepEqual(forumHistory(forumWorld, [answered, unjudged, failed]).outcomes, {
+    answered: 1,
+    unrecorded: 2,
+  });
+});
+
 test("external shocks: effects, the shown week's shocks and their events", () => {
   const shockWorld = {
     week: 6,
@@ -747,4 +799,59 @@ test("external shocks: effects, the shown week's shocks and their events", () =>
   assert.equal(ended.text, "外部事件结束：需求低迷");
   assert.equal(visibleEvents([started, ended], shockWorld, "external").length, 2);
   assert.equal(visibleEvents([started], shockWorld, "forum").length, 0);
+});
+
+test("private hints: the researcher sees the hint and whether it is accurate", () => {
+  const hintWorld = { week: 3, companies: { A: { profile: { name: "公司A" } } } };
+  const hint = (accurate) => ({
+    week: 3,
+    actor: "A",
+    kind: "intel_received",
+    data: { company_id: "A", text: "对方暗示仅有评估不够。", accurate },
+  });
+  const described = describeEvent(hint(false), hintWorld);
+  assert.equal(described.category, "external");
+  assert.equal(described.label, "私下消息");
+  assert.equal(described.actor, "公司A");
+  assert.equal(described.text, "私下听到：对方暗示仅有评估不够。（消息不准确）");
+  assert.match(describeEvent(hint(true), hintWorld).text, /消息准确/);
+});
+
+test("forum v5: the speakers' declared record, with no judged question", () => {
+  const forumWorld = {
+    week: 13,
+    companies: {
+      A: { profile: { id: "A", name: "公司A" } },
+      B: { profile: { id: "B", name: "公司B" } },
+    },
+    industry: { facts: { f1: { id: "f1", text: "公司A：私下听到评估不够", known_by: {} } } },
+  };
+  const talk = {
+    week: 13,
+    actor: "forum",
+    kind: "forum_talk_held",
+    data: {
+      id: "t5",
+      topic: "口风",
+      question: "评估认不认",
+      initiator: "A:agent",
+      participants: ["A:agent", "B:agent"],
+      transcript: [],
+      recorded_by: "speakers",
+      record: {
+        disclosed_facts: [{ fact_id: "f1", by: "A:agent", turn: 0 }],
+        claims: [{ by: "B:agent", text: "我们没听说", turn: 1 }],
+        commitments: [],
+        requests: [],
+      },
+      rejected_facts: [{ by: "B:agent", to: "C:agent", reason: "request outside the talk" }],
+    },
+  };
+  assert.deepEqual(talkExtraction(talk, forumWorld), [
+    { label: "披露", text: "公司A代表 · 公司A：私下听到评估不够", tone: "disclosure" },
+    { label: "说法", text: "公司B代表 · 我们没听说" },
+    { label: "被拒绝的请求", text: "公司B代表 → C:agent（对象不在交谈中）" },
+  ]);
+  // No scribe judged the question, so it is not counted as unrecorded either.
+  assert.deepEqual(forumHistory(forumWorld, [talk]).outcomes, {});
 });

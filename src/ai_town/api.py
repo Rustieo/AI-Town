@@ -56,7 +56,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "governance_implemented": False}
+        # Which provider and model the model strategy would use; never the key.
+        return {
+            "status": "ok",
+            "governance_implemented": False,
+            "model_provider": service.settings.provider,
+            "model": service.settings.model,
+        }
 
     @app.post("/runs", status_code=201)
     def create_run(scenario: Scenario):

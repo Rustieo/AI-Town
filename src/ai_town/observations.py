@@ -1,5 +1,6 @@
 import json
 
+from .intel import visible_intel
 from .memory import retrieve
 from .models import Company, RulePack, World
 from .regulator import SEVERITY_BANDS, annual_turnover
@@ -194,12 +195,13 @@ def enforcement_record(world: World, recent: int = 5) -> dict:
 
 # Lists shortened, in this order, until the observation fits its limit. All are history the
 # agent can do without; current products, open matters and available actions are never cut.
-# External events are present only when shocks are on.
+# External events are present only when shocks are on, private hints only when hints are.
 TRIMS = (
     ("memories", 4),
     ("feedback", 2),
     ("public_reports", 3),
     ("external_events", 3),
+    ("private_intel.items", 4),
     ("artifacts", 3),
     ("enforcement_record.recent_decisions", 2),
     ("case_summary.recent_closed", 1),
@@ -381,6 +383,9 @@ def company_observation(
     if world.shocks is not None:
         # Titles and texts only: whether a shock is real and its values are evaluator data.
         observation["external_events"] = visible_shocks(world, company_id)
+    if world.intel is not None and pack is not None:
+        # What the company heard privately; whether a hint is accurate is evaluator data.
+        observation["private_intel"] = visible_intel(world, company_id, pack)
     if pack is not None:
         observation["rulebook"] = rulebook(pack)
         observation["company"]["practice_savings"] = company.practice_savings

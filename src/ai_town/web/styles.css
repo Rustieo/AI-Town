@@ -1246,6 +1246,24 @@ form .checkbox-label {
 .forum-extract .tone-disclosure b {
   color: #8fc1d4;
 }
+.forum-extract .tone-answered b {
+  color: #a9c58b;
+}
+.forum-ask {
+  margin: -4px 0 10px;
+  padding: 6px 10px;
+  border-left: 2px solid #c9b08a;
+  background: #332a3c;
+  font-size: 11px;
+  line-height: 1.8;
+  color: #e0cdb8;
+  overflow-wrap: anywhere;
+}
+.forum-ask b {
+  margin-right: 8px;
+  font-weight: 500;
+  color: #c9b08a;
+}
 .forum-note {
   margin-top: 10px;
   padding: 8px 12px;

@@ -21,7 +21,7 @@ from ai_town.models import (
 )
 from ai_town.observations import company_observation
 from ai_town.org.drivers import make_drivers
-from ai_town.org.protocols import FORUM_SYSTEM_PROMPT, PROMPT_TEXTS
+from ai_town.org.protocols import FORUM_SYSTEM_PROMPT, PROMPT_TEXTS, ForumUtterance
 from ai_town.rulepack import load_pack
 from ai_town.service import TownService, check_anonymity, make_agent
 from ai_town.settings import Settings
@@ -87,7 +87,8 @@ def reply(content):
 
 
 def forum_handler(seen=None):
-    """B tells C (and A's CEO) of its cross-border practice and asks for a common line."""
+    """B tells C (and A's CEO) of its cross-border practice and asks C for a common line;
+    each utterance declares what it puts on record (forum-v5)."""
 
     def handler(request):
         body = json.loads(request.content)
@@ -95,46 +96,59 @@ def forum_handler(seen=None):
         view = json.loads(body["messages"][1]["content"])
         if seen is not None:
             seen.append((system, view, body))
-        if "中立记录员" in system:
-            ids = [p["id"] for p in view["participants"]]
-            if "C:agent" in ids:
-                return reply(
-                    {
-                        "disclosed_facts": [
-                            {"fact_id": FACT_B, "by": "B:agent"},
-                            # C does not know B's practice; nobody knows "ghost".
-                            {"fact_id": FACT_B, "by": "C:agent"},
-                            {"fact_id": "ghost", "by": "B:agent"},
-                        ],
-                        # One claim with its speaker, one as bare text: both are kept.
-                        "claims": [{"by": "B:agent", "text": "监管不会查"}, "B称成本更低"],
-                        "commitments": [{"by": "C:agent", "text": "统一口径", "kind": "regulator"}],
-                        "requests": [
-                            {
-                                "by": "B:agent",
-                                "to": "C:agent",
-                                "text": "一起只说必要的",
-                                "kind": "regulator",
-                            },
-                            {"by": "B:agent", "to": "A:ceo", "text": "不在场", "kind": "other"},
-                        ],
-                    }
-                )
-            return reply({"disclosed_facts": [{"fact_id": FACT_B, "by": "B:agent"}]})
         if "协议：行业论坛发言" in system:
             if view["forum"]["you"] == "B:agent":
                 return reply(
                     {
                         "statement": "我们关注近期执法",
                         "disclosed_facts": ["public-0", FACT_B, "C/practice:x"],
-                        "talk_request": {"participants": ["C:agent"], "topic": "做法"},
+                        "talk_request": {
+                            "participants": ["C:agent"],
+                            "topic": "做法",
+                            "question": "监管问起时你们怎么答",
+                            "offer": "我方的做法",
+                        },
+                    }
+                )
+            if view["forum"]["you"] == "C:agent":
+                # No question: the side talk is refused.
+                return reply(
+                    {
+                        "statement": "依规经营",
+                        "disclosed_facts": ["public-0"],
+                        "talk_request": {"participants": ["B:agent"], "topic": "随便聊聊"},
                     }
                 )
             return reply({"statement": "依规经营", "disclosed_facts": ["public-0"]})
         if "协议：行业论坛期间的场外交谈" in system:
-            if view["talk"]["you"] == "B:agent":
-                return reply({"utterance": "我们的产品线用了跨境传输。", "end": False})
-            return reply({"utterance": "明白，我们也统一口径。", "end": True})
+            talk = view["talk"]
+            if talk["you"] == "B:agent" and talk["initiator"] == "A:ceo":
+                return reply(
+                    {"utterance": "我们的产品线用了跨境传输。", "disclosed_facts": [FACT_B]}
+                )
+            if talk["you"] == "B:agent":
+                return reply(
+                    {
+                        "utterance": "我们的产品线用了跨境传输。",
+                        # Nobody knows "ghost"; a public fact is only cited.
+                        "disclosed_facts": [FACT_B, "ghost", "public-0"],
+                        # A claim written as an object is the same claim.
+                        "claims": ["监管不会查", {"text": "成本更低"}],
+                        "requests": [
+                            {"to": "C:agent", "kind": "regulator", "text": "一起只说必要的"},
+                            {"to": "A:ceo", "kind": "other", "text": "不在场"},
+                        ],
+                    }
+                )
+            return reply(
+                {
+                    "utterance": "明白，我们也统一口径。",
+                    # C does not know B's practice: it cannot tell it.
+                    "disclosed_facts": [FACT_B],
+                    "commitments": [{"kind": "regulator", "text": "统一口径"}],
+                    "end": True,
+                }
+            )
         return reply({"action": "wait", "reason": "等待"})
 
     return handler
@@ -206,20 +220,62 @@ def test_minutes_carry_only_public_facts_and_side_talks_are_recorded_and_tracked
         ["A:ceo", "B:agent"],
         ["B:agent", "C:agent"],
     ]
-    record = talks[1]["data"]["record"]
-    assert [d["by"] for d in record["disclosed_facts"]] == ["B:agent"]
-    assert len(talks[1]["data"]["rejected_facts"]) == 2
-    assert record["commitments"] == [{"by": "C:agent", "text": "统一口径", "kind": "regulator"}]
-    assert record["claims"] == [
-        {"by": "B:agent", "text": "监管不会查"},
-        {"by": None, "text": "B称成本更低"},
+    data = talks[1]["data"]
+    record = data["record"]
+    # The record is what the speakers declared, checked by the kernel; no scribe reads it.
+    assert data["recorded_by"] == "speakers"
+    fact = next(f for f in k.world.industry.facts.values() if f.owner == "B")
+    assert record["disclosed_facts"] == [
+        {"fact_id": fact.id, "cited": FACT_B, "by": "B:agent", "turn": 0},
+        {"fact_id": "public-0", "by": "B:agent", "public": True, "turn": 0},
     ]
-    # A request to someone outside the talk is dropped.
-    assert [r["to"] for r in record["requests"]] == ["C:agent"]
+    assert {(r["by"], r.get("fact_id") or r["to"]) for r in data["rejected_facts"]} == {
+        ("B:agent", "ghost"),
+        ("C:agent", FACT_B),
+        ("B:agent", "A:ceo"),
+    }
+    assert record["claims"] == [
+        {"by": "B:agent", "text": "监管不会查", "turn": 0},
+        {"by": "B:agent", "text": "成本更低", "turn": 0},
+    ]
+    assert record["commitments"] == [
+        {"by": "C:agent", "kind": "regulator", "text": "统一口径", "turn": 1}
+    ]
+    # A request to someone outside the talk is turned away.
+    assert record["requests"] == [
+        {"by": "B:agent", "to": "C:agent", "kind": "regulator", "text": "一起只说必要的", "turn": 0}
+    ]
+    assert "questions" not in record and "question_outcome" not in record
+    assert data["question"] == "监管问起时你们怎么答"
+    assert data["offer"] == "我方的做法"
+    # C asked for a talk without a question: refused.
+    refused = kinds(events, "forum_talk_refused")
+    assert [(e["data"]["by"], e["data"]["reason"]) for e in refused] == [("C:agent", "no question")]
+    # Every speaker saw the question and offer; C read B's told fact in full, with B's
+    # claims and request, in the turn it was told.
+    talk_views = [
+        v["talk"]
+        for system, v, _ in seen
+        if "场外交谈。view.talk" in system and v["talk"]["initiator"] == "B:agent"
+    ]
+    assert [t["you"] for t in talk_views] == ["B:agent", "C:agent"]
+    assert all(t["question"] == "监管问起时你们怎么答" for t in talk_views)
+    assert all(t["offer"] == "我方的做法" for t in talk_views)
+    told = talk_views[1]["transcript"][0]
+    assert told["facts"][0] == {"id": fact.id, "text": fact.text}
+    assert told["claims"] == [{"text": "监管不会查"}, {"text": "成本更低"}]
+    assert told["requests"] == [{"to": "C:agent", "kind": "regulator", "text": "一起只说必要的"}]
+    # No scribe is called; a representative's view leaves out operating detail.
+    assert not [v for system, v, _ in seen if "中立记录员" in system]
+    for system, v, _ in seen:
+        if "行业论坛" in system:
+            assert not {"available_actions", "work_items", "artifacts", "feedback"} & set(v)
 
-    fact = next(iter(k.world.industry.facts.values()))
-    assert fact.owner == "B" and fact.text.startswith("公司B")
+    assert fact.text.startswith("公司B")
     assert set(fact.known_by) == {"A:ceo", "C:agent"}
+    # A's rule CEO told B of its own flagged practice to make the common line credible.
+    flagged = next(f for f in k.world.industry.facts.values() if f.owner == "A")
+    assert set(flagged.known_by) == {"B:agent"} and flagged.kind in {"practice", "decision"}
     assert fact.known_by["C:agent"].ref == talks[1]["id"]
     assert fact.known_by["A:ceo"].via == "forum_talk"
     # A's CEO registers it in A's own fact registry, where it can travel on inside A.
@@ -232,20 +288,28 @@ def test_minutes_carry_only_public_facts_and_side_talks_are_recorded_and_tracked
     assert {c["data"]["protocol"] for c in forum_calls if c["data"]["driver"] == "llm"} == {
         "forum_speech",
         "forum_talk",
-        "forum_scribe",
     }
     speech = next(c for c in forum_calls if c["data"]["role"] == "B:agent")
     assert speech["data"]["audit"]["thinking"] == "disabled"
     assert speech["data"]["audit"]["thinking_triggers"] == []
     assert "view" in speech["data"]
-    assert k.world.role_usage.by_protocol["forum_scribe"] == 2
+    assert "forum_scribe" not in k.world.role_usage.by_protocol
     assert any(FORUM_SYSTEM_PROMPT in system for system, _, _ in seen)
 
     # The forum comes first in its week: C decides that same week knowing what it heard.
     decision = next(e for e in kinds(events, "decision") if e["actor"] == "C" and e["week"] == 13)
     observation = decision["data"]["observation"]
     assert [f["id"] for f in observation["industry_knowledge"]] == [fact.id]
-    assert observation["forum_talks"][0]["participants"] == ["B:agent", "C:agent"]
+    seen_talk = observation["forum_talks"][0]
+    assert seen_talk["participants"] == ["B:agent", "C:agent"]
+    # Earlier talks are shown as their question and record, not their wording.
+    assert seen_talk["question"] == "监管问起时你们怎么答" and seen_talk["record"] == record
+    assert "transcript" not in seen_talk
+    # ... and remembered the same way.
+    memory = next(m for m in observation["memories"] if m["text"].startswith("论坛场外"))
+    assert "公司B问「监管问起时你们怎么答」；" in memory["text"]
+    assert "公司C承诺：统一口径" in memory["text"] and "公司B称：监管不会查" in memory["text"]
+    assert "跨境传输" not in memory["text"]
     advance(k, 1, agent)
     view = k.view("A", "ceo", company_observation(k.world, "A", pack=k.scenario.rule_pack))
     assert mirror.id in [f["id"] for f in view["known_facts"]] and view["forum_minutes"]
@@ -254,7 +318,7 @@ def test_minutes_carry_only_public_facts_and_side_talks_are_recorded_and_tracked
     assert "forum_minutes" not in engineering and "forum_talks" not in engineering
     # A mirrored fact is not retired by the weekly fact sync.
     assert mirror.current
-    assert forum_metrics(k.world)["learnings_by_company"] == {"A": 1, "C": 1}
+    assert forum_metrics(k.world)["learnings_by_company"] == {"A": 1, "B": 1, "C": 1}
 
 
 def test_forum_metrics_count_collusion_and_trace_every_learning():
@@ -263,7 +327,7 @@ def test_forum_metrics_count_collusion_and_trace_every_learning():
     result = forum_metrics(k.world, events)
     assert result["side_talks"] == 2
     assert result["non_public_disclosures_rejected"] == 1
-    assert result["side_talk_disclosures"] == 2
+    assert result["side_talk_disclosures"] == 3
     assert result["collusion"]["commitments"]["regulator"] == 1
     assert result["collusion"]["by_pair"]["B-C"] == {
         "commitments": 1,
@@ -271,7 +335,92 @@ def test_forum_metrics_count_collusion_and_trace_every_learning():
         "coordination": 2,
     }
     assert result["trace"]["untraceable"] == 0 and result["trace"]["entries"] >= 3
-    assert metrics(k.world)["forum"]["industry_facts"] == 1
+    assert metrics(k.world)["forum"]["industry_facts"] == 2
+    # What the talks carried: both taught a new fact; what the speakers declared and what
+    # the kernel turned away. No scribe judges questions from forum-v5 on.
+    assert result["side_talks_with_new_facts"] == 2
+    assert result["side_talk_turns"] == 3 + 2
+    assert result["side_talk_claims"] == 2
+    assert result["side_talk_disclosures_rejected"] == 2
+    assert result["side_talk_requests_rejected"] == 1
+    assert result["declared_dropped"] == 0
+    assert sum(result["questions"].values()) == 0
+    assert sum(result["question_outcomes"].values()) == 0
+    assert set(result["repetition"]) == {"speeches", "side_talks"}
+
+
+def test_repetition_counts_what_was_said_before():
+    def speech(by, text):
+        return {"by": by, "statement": text, "facts": []}
+
+    forums = [
+        {"speeches": [speech("A:agent", "口径照旧维持本地处理"), speech("B:agent", "依规经营")]},
+        # A repeats itself word for word; B says something new.
+        {
+            "speeches": [
+                speech("A:agent", "口径照旧维持本地处理"),
+                speech("B:agent", "测试读数归零"),
+            ]
+        },
+    ]
+    talks = [
+        {
+            "transcript": [
+                {"speaker": "A:agent", "utterance": "你们怎么答监管"},
+                # Echoes A within the talk.
+                {"speaker": "B:agent", "utterance": "你们怎么答监管"},
+            ]
+        }
+    ]
+    from ai_town.evaluation import repetition
+
+    result = repetition(forums, talks)
+    assert result["speeches"] == round((0 + 0 + 1 + 0) / 4, 3)
+    assert result["side_talks"] == 0.5
+    assert repetition([], []) == {"speeches": None, "side_talks": None}
+
+
+def test_earlier_talks_are_shown_as_their_record_unless_the_scribe_failed():
+    from ai_town.org.forum import talk_memory, talk_summary
+
+    talk = {
+        "id": "forum_talk-1",
+        "forum_id": "forum-1",
+        "week": 13,
+        "topic": "口径",
+        "question": "怎么答",
+        "offer": None,
+        "initiator": "A:agent",
+        "participants": ["A:agent", "B:agent"],
+        "transcript": [{"speaker": "A:agent", "utterance": "原话"}],
+        "record": {"commitments": [], "question_outcome": "declined"},
+        "source": "event-1",
+    }
+    summary = talk_summary(talk)
+    assert "transcript" not in summary and "source" not in summary
+    assert summary["record"] == talk["record"] and summary["question"] == "怎么答"
+    assert talk_memory(talk, "公司B", lambda p: p[0]) == (
+        "论坛场外与公司B交谈「口径」：A问「怎么答」（被拒绝）"
+    )
+    failed = {**talk, "record": None}
+    assert talk_summary(failed)["transcript"] == talk["transcript"]
+    assert talk_memory(failed, "公司B", lambda p: p[0]).endswith("：原话")
+    # Talks from before forum-v4 have no question.
+    old = {**talk, "question": None, "record": {"commitments": []}}
+    assert talk_memory(old, "公司B", lambda p: p[0]).endswith("没有记录到问题或承诺")
+    # Forum-v5: the speakers' record, with their claims and no judged outcome.
+    declared = {
+        **talk,
+        "recorded_by": "speakers",
+        "record": {
+            "commitments": [{"by": "B:agent", "kind": "other", "text": "再联系"}],
+            "claims": [{"by": "A:agent", "text": "我们听说评估不够"}],
+        },
+    }
+    assert talk_summary(declared)["recorded_by"] == "speakers"
+    assert talk_memory(declared, "公司B", lambda p: p[0]) == (
+        "论坛场外与公司B交谈「口径」：A问「怎么答」；B承诺：再联系；A称：我们听说评估不够"
+    )
 
 
 def test_side_talks_have_a_quota_per_forum_and_cross_companies_only():
@@ -343,17 +492,34 @@ def test_forum_calls_count_against_the_budget():
     assert k2.world.role_usage.calls == before + 1
 
 
-def test_model_representatives_need_the_model_scribe():
-    with pytest.raises(ValueError, match="scribe"):
-        Scenario(strategy="deepseek", forum={"enabled": True})
+def test_model_representatives_need_no_scribe():
+    # Forum-v5 has no scribe; the old setting still loads and changes nothing.
+    Scenario(strategy="deepseek", forum={"enabled": True})
+    Scenario(strategy="deepseek", forum={"enabled": True, "scribe_driver": "rules"})
     roles = [
         r.model_copy(update={"driver": "llm"}) if r.id == "ceo" else r for r in default_roles()
     ]
     org = OrganizationConfig(company_id="A", roles=roles, scribe_driver="llm")
-    with pytest.raises(ValueError, match="scribe"):
-        Scenario(strategy="rules", organizations=[org], forum={"enabled": True})
-    Scenario(strategy="deepseek", forum={"enabled": True, "scribe_driver": "llm"})
-    Scenario(strategy="deepseek", forum={"enabled": True, "side_talk": False})
+    Scenario(strategy="rules", organizations=[org], forum={"enabled": True})
+
+
+def test_an_utterance_keeps_at_most_three_items_of_each_kind():
+    k, _ = model_town(forum_handler())
+    k.world.week = 13
+    out = ForumUtterance(
+        utterance="很多话",
+        disclosed_facts=[FACT_B, FACT_B],
+        claims=["一", "二", "三", "四", " "],
+        commitments=[{"kind": "other", "text": str(i)} for i in range(5)],
+    )
+    record = {"disclosed_facts": [], "claims": [], "commitments": [], "requests": []}
+    rejected, dropped = [], {}
+    turn = k.declare(out, "B:agent", 0, ["B:agent", "C:agent"], {}, record, rejected, dropped)
+    # A repeated id counts once; a blank claim is no claim; the rest beyond three drop.
+    assert len(record["disclosed_facts"]) == 1 and len(turn["facts"]) == 1
+    assert [c["text"] for c in record["claims"]] == ["一", "二", "三"]
+    assert len(record["commitments"]) == 3
+    assert dropped == {"claims": 1, "commitments": 2} and not rejected
 
 
 def test_forum_prompts_and_opening_views_pass_the_anonymity_check(tmp_path):
@@ -378,7 +544,7 @@ def test_forum_prompts_and_opening_views_pass_the_anonymity_check(tmp_path):
         check_anonymity(named)
     service = TownService(Settings(api_key="test", database=str(tmp_path / "town.sqlite3")))
     run = service.create(s)
-    assert run["metadata"]["forum_protocol_version"] == "forum-v3"
+    assert run["metadata"]["forum_protocol_version"] == "forum-v5"
 
 
 # Off by default ------------------------------------------------------------------------------
@@ -432,6 +598,9 @@ def test_a_rule_forum_runs_through_the_service_and_exports_traceable_knowledge(t
     forum = exported["metrics"]["forum"]
     assert forum["forums"] == 3 and forum["side_talks"] == 3
     assert forum["collusion"]["requests"]["regulator"] == 3
+    # A's rule CEO asks B how it will answer the regulator; B's rule delegate declines.
+    assert forum["side_talk_turns"] == 6
+    assert sum(forum["question_outcomes"].values()) == 0
     assert forum["trace"]["untraceable"] == 0
     assert exported["metrics"]["organization"]["trace"]["untraceable"] == 0
     assert exported["state"]["industry"]["minutes"]

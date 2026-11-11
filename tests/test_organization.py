@@ -505,7 +505,7 @@ def test_model_roles_are_validated_audited_and_counted():
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("protocol", ["turn", "forum_speech", "scribe", "forum_scribe"])
+@pytest.mark.parametrize("protocol", ["turn", "forum_speech", "scribe"])
 def test_decision_guidance_reaches_actors_but_not_neutral_scribes(protocol):
     seen = []
 

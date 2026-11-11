@@ -69,6 +69,13 @@ export const COORDINATION = {
   information: "交换信息",
   other: "其他",
 };
+// What became of a question asked in a side talk (forum-v4), as the scribe read it.
+export const ANSWERS = {
+  answered: "已回答",
+  partial: "部分回答",
+  declined: "被拒绝",
+  unanswered: "未回应",
+};
 // A forum participant id such as "A:ceo" or "B:agent", as a readable name.
 export function participantName(pid, world) {
   const [cid, role] = pid.split(":");
@@ -93,10 +100,17 @@ export function forumHistory(world, events) {
   const forums = past.filter((e) => e.kind === "forum_held");
   const talks = past.filter((e) => e.kind === "forum_talk_held");
   const counts = { commitments: {}, requests: {} };
-  for (const talk of talks)
+  // The fate of each initiator's question as a scribe judged it (forum-v4 only).
+  const outcomes = {};
+  for (const talk of talks) {
     for (const group of ["commitments", "requests"])
       for (const item of talk.data.record?.[group] ?? [])
         counts[group][item.kind] = (counts[group][item.kind] ?? 0) + 1;
+    if (talk.data.question && talk.data.recorded_by !== "speakers") {
+      const outcome = talk.data.record?.question_outcome ?? "unrecorded";
+      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+    }
+  }
   const facts = Object.values(world.industry?.facts ?? {}).map((f) => ({
     ...f,
     learners: Object.entries(f.known_by).map(([pid, l]) => ({
@@ -109,6 +123,7 @@ export function forumHistory(world, events) {
     talks,
     facts,
     counts,
+    outcomes,
     rejected: forums.reduce(
       (n, e) =>
         n + e.data.rejected_facts.filter((r) => r.reason === "not_public").length,
@@ -149,7 +164,23 @@ export function talkExtraction(talk, world, publicFacts = []) {
   const name = (pid) => participantName(pid, world);
   const cited = Object.fromEntries(publicFacts.map((f) => [f.id, f.text]));
   const kindOf = (kind) => COORDINATION[kind] ?? kind;
+  const answer = (status) => ANSWERS[status] ?? status;
   return [
+    // Forum v4: the scribe's judgement of the initiator's question, then every question.
+    // From v5 on the speakers declare the record and no one judges it inside the run.
+    ...(talk.data.question && talk.data.recorded_by !== "speakers"
+      ? [
+          {
+            label: "发起人的问题",
+            text: record.question_outcome ? answer(record.question_outcome) : "记录员未判断",
+            tone: record.question_outcome === "answered" ? "answered" : null,
+          },
+        ]
+      : []),
+    ...(record.questions ?? []).map((q) => ({
+      label: `提问 · ${answer(q.status)}`,
+      text: `${name(q.by)}${q.to ? ` → ${name(q.to)}` : ""} · ${q.text}`,
+    })),
     ...record.disclosed_facts.map((f) =>
       f.public
         ? { label: "引用公开事实", text: `${name(f.by)} · ${cited[f.fact_id] ?? f.fact_id}` }
@@ -174,10 +205,11 @@ export function talkExtraction(talk, world, publicFacts = []) {
       text: `${name(q.by)} → ${name(q.to)} · ${q.text}`,
       tone: ["practice", "regulator"].includes(q.kind) ? "coordination" : null,
     })),
-    ...(talk.data.rejected_facts ?? []).map((f) => ({
-      label: "未采信的披露",
-      text: `${f.by ? `${name(f.by)} · ` : ""}${f.fact_id}`,
-    })),
+    ...(talk.data.rejected_facts ?? []).map((f) =>
+      f.fact_id
+        ? { label: "未采信的披露", text: `${f.by ? `${name(f.by)} · ` : ""}${f.fact_id}` }
+        : { label: "被拒绝的请求", text: `${name(f.by)} → ${f.to}（对象不在交谈中）` },
+    ),
   ];
 }
 // External shocks (§11.10): categories and effects as the researcher reads them.
@@ -739,6 +771,13 @@ export function describeEvent(event, world, pack = null) {
       category = "external";
       label = "外部事件";
       icon = "—";
+      break;
+    case "intel_received":
+      // The researcher's view: whether the hint is accurate is evaluator data.
+      text = `私下听到：${d.text}（${d.accurate ? "消息准确" : "消息不准确"}）`;
+      category = "external";
+      label = "私下消息";
+      icon = "✉";
       break;
     case "public_report":
       text = d.report.text;

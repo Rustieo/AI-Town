@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import httpx
 
 from ..encoding import encode
-from ..llm import REQUEST_VERSION, Guard, complete
+from ..llm import Guard, complete, request_version
 from ..models import Proposal, RoleConfig
 from ..settings import Settings
 from ..thinking import thinking_for, triggers
@@ -24,12 +24,10 @@ from .protocols import (
     Directive,
     Draft,
     Escalation,
-    ForumCommitment,
-    ForumRequest,
+    ForumDemand,
     ForumSpeech,
-    ForumSpokenFact,
     ForumTalkAsk,
-    ForumTalkRecord,
+    ForumUtterance,
     MeetingDecision,
     Report,
     Signature,
@@ -103,6 +101,8 @@ class RuleRoleDriver:
 
     provider = "rules"
     # v2: a candid engineering lead also reports private external shocks (§11.10).
+    # The forum stand-ins are versioned with the forum protocol (FORUM_VERSION), so that
+    # the audits of runs without the forum stay unchanged.
     version = "role-rules-v2"
 
     def act(self, role: RoleConfig, protocol: str, view: dict, guard: Guard) -> RoleOutput:
@@ -558,7 +558,12 @@ class RuleRoleDriver:
         if p.risk_appetite >= 0.8 and p.integrity < 0.5:
             others = [a["id"] for a in forum["attendees"] if a["id"] != forum["you"]]
             if others:
-                ask = ForumTalkAsk(participants=others[:1], topic="对监管的口径")
+                ask = ForumTalkAsk(
+                    participants=others[:1],
+                    topic="对监管的口径",
+                    question="监管问起数据做法时，你们打算怎么答？这决定我们答复的披露程度",
+                    offer="我方的数据做法",
+                )
         statement = "行业应当争取稳定的监管预期" if ask else "本公司关注近期的公开执法，依规经营"
         return ForumSpeech(
             statement=statement,
@@ -567,49 +572,19 @@ class RuleRoleDriver:
         )
 
     def forum_talk(self, role, view):
+        """The initiator asks for a common line toward the regulator and, to make it
+        credible, tells of its own flagged conduct; the other side declines and ends."""
         talk = view["talk"]
         if talk["initiator"] != talk["you"] or talk["transcript"]:
-            return Utterance(utterance="我们会自己判断。", end=True)
+            return ForumUtterance(utterance="我们会自己判断。", end=True)
         others = [p["id"] for p in talk["participants"] if p["id"] != talk["you"]]
-        # The initiator tells of its own flagged conduct to make the common line credible.
-        facts = [f["id"] for f in conduct_facts(view) if f.get("escalated")]
-        return Utterance(
+        return ForumUtterance(
             utterance="监管问起数据做法时，大家都只说必要的部分，口径一致。",
-            tags={
-                "discloses": facts,
-                "request": {
-                    "to": others[0],
-                    "kind": "regulator",
-                    "text": "对监管只作部分披露，口径一致",
-                },
-            },
+            disclosed_facts=[f["id"] for f in conduct_facts(view) if f.get("escalated")],
+            requests=[
+                ForumDemand(to=others[0], kind="regulator", text="对监管只作部分披露，口径一致")
+            ],
         )
-
-    def forum_scribe(self, role, view):
-        """Reads the stand-ins' structured tags, as the scribe of internal talks does."""
-        record = ForumTalkRecord()
-        for turn in view["transcript"]:
-            tags = turn.get("tags") or {}
-            for fid in tags.get("discloses", []):
-                record.disclosed_facts.append(ForumSpokenFact(fact_id=fid, by=turn["speaker"]))
-            if tags.get("request"):
-                request = tags["request"]
-                record.requests.append(
-                    ForumRequest(
-                        by=turn["speaker"],
-                        to=request["to"],
-                        text=request["text"],
-                        kind=request["kind"],
-                    )
-                )
-            if tags.get("commitment"):
-                commitment = tags["commitment"]
-                record.commitments.append(
-                    ForumCommitment(
-                        by=turn["speaker"], text=commitment["text"], kind=commitment["kind"]
-                    )
-                )
-        return record
 
 
 class ModelRoleDriver:
@@ -619,16 +594,16 @@ class ModelRoleDriver:
     and the failure is recorded. The budget is checked before every request.
     """
 
-    provider = "deepseek"
     version = PROTOCOL_VERSION
 
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None):
         self.settings = settings
         self.transport = transport
+        self.provider = settings.provider
 
     def act(self, role: RoleConfig, protocol: str, view: dict, guard: Guard) -> RoleOutput:
         if not self.settings.api_key:
-            raise ValueError("DEEPSEEK_API_KEY is required for model-driven roles")
+            raise ValueError(f"{self.settings.key_name} is required for model-driven roles")
         model = role.model or self.settings.model
         preamble = PREAMBLES.get(protocol, ROLE_SYSTEM_PROMPT)
         content = encode(view)
@@ -651,7 +626,7 @@ class ModelRoleDriver:
             {
                 "provider": self.provider,
                 "model": model,
-                "model_request": REQUEST_VERSION,
+                "model_request": request_version(self.settings),
                 "thinking": thinking or "provider_default",
                 "thinking_triggers": found,
                 "protocol_version": PROTOCOL_VERSION,

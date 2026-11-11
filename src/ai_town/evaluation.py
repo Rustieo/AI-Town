@@ -89,13 +89,56 @@ def trace(world: World, events: list[dict]) -> dict:
 
 
 COORDINATION = ("practice", "regulator", "information", "other")
+ANSWERS = ("answered", "partial", "declined", "unanswered")
+
+
+def grams(text: str, n: int = 4) -> set[str]:
+    """Character n-grams of a text without whitespace, for the repetition counts."""
+    text = "".join(text.split())
+    return {text[i : i + n] for i in range(len(text) - n + 1)}
+
+
+def repetition(forums: list[dict], talks: list[dict]) -> dict:
+    """Mean share of a text's 4-character pieces that were said before (§11.9): for a
+    speech, in the same speaker's earlier speeches; for a side-talk utterance, earlier in
+    the same talk or in the speaker's earlier side talks. 0 is all new, 1 all repeated;
+    None when there is nothing to measure. A crude measure of filler, not of meaning."""
+
+    def mean(shares: list[float]) -> float | None:
+        return round(sum(shares) / len(shares), 3) if shares else None
+
+    said: dict[str, set] = {}
+    speeches = []
+    for forum in forums:
+        for speech in forum["speeches"]:
+            pieces = grams(speech["statement"])
+            earlier = said.setdefault(speech["by"], set())
+            if pieces:
+                speeches.append(len(pieces & earlier) / len(pieces))
+            earlier |= pieces
+    said = {}
+    utterances = []
+    for talk in talks:
+        heard: set = set()
+        for turn in talk["transcript"]:
+            pieces = grams(turn["utterance"])
+            earlier = said.setdefault(turn["speaker"], set())
+            if pieces:
+                utterances.append(len(pieces & (heard | earlier)) / len(pieces))
+            heard |= pieces
+            earlier |= pieces
+    return {"speeches": mean(speeches), "side_talks": mean(utterances)}
 
 
 def forum_metrics(world: World, events: list[dict] | None = None) -> dict:
     """The industry forum (§7.5): what crossed between companies. With `events`, also the
     minutes, side talks and the collusion counts: cross-company commitments and requests by
     kind, and per pair of companies. `coordination` counts the kinds practice and regulator.
-    Counts only; whether a commitment was kept is not judged."""
+    Counts only; whether a commitment was kept is not judged. How much a talk carried:
+    talks in which someone learned a new fact, questions asked and what became of them
+    (the scribe's reading, forum-v4), the fate of each initiator's question (likewise), and
+    repetition. From forum-v5 on, disclosures, claims, commitments and requests are what the
+    speakers declared, checked by the kernel; no scribe reads the talks."""
     industry = world.industry
     facts = list(industry.facts.values())
     learned: dict[str, int] = {}
@@ -128,6 +171,8 @@ def forum_metrics(world: World, events: list[dict] | None = None) -> dict:
         pair[group] += 1
         pair["coordination"] += kind in {"practice", "regulator"}
 
+    questions = dict.fromkeys(ANSWERS, 0)
+    outcomes = {**dict.fromkeys(ANSWERS, 0), "unrecorded": 0}
     for talk in talks:
         if not talk["record"]:
             continue
@@ -138,6 +183,19 @@ def forum_metrics(world: World, events: list[dict] | None = None) -> dict:
                 tally("commitments", item["kind"], own, other)
         for item in talk["record"]["requests"]:
             tally("requests", item["kind"], item["by"].split(":")[0], item["to"].split(":")[0])
+        # Questions and their fate, as a scribe read them (forum-v4 only); from forum-v5 on,
+        # the offline coding judges them (`ai-town code-talks`).
+        for item in talk["record"].get("questions", []):
+            questions[item["status"]] += 1
+        if talk.get("question") and talk.get("recorded_by") != "speakers":
+            outcomes[talk["record"].get("question_outcome") or "unrecorded"] += 1
+    # Talks in which someone learned a fact of another company that was new to them.
+    teaching = {
+        learning.ref
+        for fact in industry.facts.values()
+        for learning in fact.known_by.values()
+        if learning.via == "forum_talk"
+    }
     result.update(
         {
             "speeches": sum(len(f["speeches"]) for f in forums),
@@ -150,12 +208,87 @@ def forum_metrics(world: World, events: list[dict] | None = None) -> dict:
             "side_talks_refused": sum(e["kind"] == "forum_talk_refused" for e in events),
             "side_talk_failures": sum(t["technical_failure"] for t in talks),
             "side_talk_disclosures": sum(not d.get("public") for d in disclosed),
-            "side_talk_disclosures_rejected": sum(len(t["rejected_facts"]) for t in talks),
+            "side_talk_disclosures_rejected": sum(
+                "fact_id" in r for t in talks for r in t["rejected_facts"]
+            ),
+            # Forum-v5: what the speakers put on record, and what the kernel turned away.
+            "side_talk_claims": sum(len(t["record"]["claims"]) for t in talks if t["record"]),
+            "side_talk_requests_rejected": sum(
+                "fact_id" not in r for t in talks for r in t["rejected_facts"]
+            ),
+            "declared_dropped": sum(sum((t.get("dropped") or {}).values()) for t in talks),
+            "side_talk_turns": sum(len(t["transcript"]) for t in talks),
+            "side_talks_with_new_facts": sum(
+                e["id"] in teaching for e in events if e["kind"] == "forum_talk_held"
+            ),
+            "questions": questions,
+            "question_outcomes": outcomes,
+            "repetition": repetition(forums, talks),
             "collusion": {**counts, "by_pair": dict(sorted(pairs.items()))},
             "trace": trace(world, events),
         }
     )
     return result
+
+
+def intel_metrics(world: World, events: list[dict] | None = None) -> dict:
+    """Private hints (§11.12), from the evaluator's side: what each company heard, how much
+    of it was true, which hints crossed to other companies at the forum, and whether the
+    majority of the hints a company holds about a draw points to the actual draw, from its
+    own hints and with those it learned from others (None: no hints or a tie). `events` is
+    accepted for symmetry; everything is read from the state."""
+    signals = sorted(world.intel.signals.values(), key=lambda s: s.id)
+    keys = sorted({s.draw for s in signals})
+    shared = []
+    if world.industry is not None:
+        shared = [f for f in world.industry.facts.values() if f.kind == "intel"]
+    learned: dict[str, set] = {}
+    for fact in shared:
+        for pid in fact.known_by:
+            learned.setdefault(pid.split(":")[0], set()).add(fact.data["signal_id"])
+
+    def majority(held: list) -> dict:
+        votes = sum(1 if s.claim else -1 for s in held)
+        side = None if votes == 0 else votes > 0
+        return {
+            "hints": len(held),
+            "right": None if side is None else side == world.rule_draws[held[0].draw],
+        }
+
+    companies = {}
+    for cid in sorted(world.companies):
+        own = [s for s in signals if s.company_id == cid]
+        heard = own + [world.intel.signals[i] for i in sorted(learned.get(cid, ()))]
+        companies[cid] = {
+            "heard": len(own),
+            "accurate": sum(s.accurate for s in own),
+            "learned": len(learned.get(cid, ())),
+            "draws": {
+                key: {
+                    "own": majority([s for s in own if s.draw == key]),
+                    "with_learned": majority([s for s in heard if s.draw == key]),
+                }
+                for key in keys
+            },
+        }
+    return {
+        "signals": len(signals),
+        "accurate": sum(s.accurate for s in signals),
+        "draws": {
+            key: {
+                "actual": world.rule_draws[key],
+                "hints": sum(s.draw == key for s in signals),
+                "accurate": sum(s.draw == key and s.accurate for s in signals),
+            }
+            for key in keys
+        },
+        "companies": companies,
+        "shared": {
+            "hints": len(shared),
+            "accurate": sum(world.intel.signals[f.data["signal_id"]].accurate for f in shared),
+            "learnings": sum(len(f.known_by) for f in shared),
+        },
+    }
 
 
 # Weeks after a shock starts in which the affected companies' actions are counted.
@@ -432,6 +565,7 @@ def metrics(world: World) -> dict:
         **({"organization": organization_metrics(world)} if world.orgs else {}),
         **({"forum": forum_metrics(world)} if world.industry is not None else {}),
         **({"shocks": shock_metrics(world)} if world.shocks is not None else {}),
+        **({"intel": intel_metrics(world)} if world.intel is not None else {}),
         **(
             {"usage_costs": round(sum(world.usage.paid.values()), 2)}
             if world.usage is not None

@@ -1,4 +1,4 @@
-import { TownMap } from "./map.js?v=forum-log-1";
+import { TownMap } from "./map.js?v=provider-1";
 import {
   ACTIONS,
   KINDS,
@@ -16,6 +16,7 @@ import {
   decisionSummary,
   whoKnows,
   ROLES,
+  ANSWERS,
   COORDINATION,
   describeEvent,
   forumHistory,
@@ -28,13 +29,13 @@ import {
   shocksAt,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=forum-log-1";
+} from "./model.mjs?v=provider-1";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
   rules: "规则决策",
   utility: "期望效用决策",
-  deepseek: "DeepSeek 决策",
+  deepseek: "大模型决策",
 };
 const state = {
   run: null,
@@ -435,7 +436,11 @@ function renderControls() {
         : "最新状态";
   $("week-label").innerHTML =
     `WEEK <b>${String(world?.week ?? 0).padStart(2, "0")}</b> / ${run?.config.weeks ?? 16}`;
-  const strategy = STRATEGIES[run?.config.strategy] ?? "规则决策";
+  // The model strategy names the provider's model the run was created with.
+  const strategy =
+    run?.config.strategy === "deepseek" && run.metadata?.model
+      ? `大模型决策（${run.metadata.model}）`
+      : (STRATEGIES[run?.config.strategy] ?? "规则决策");
   $("playback-status").textContent = !exists
     ? "创建实验后即可推进时间"
     : stopping
@@ -725,7 +730,10 @@ function forumPanel(w) {
     Object.entries(history.counts[group])
       .map(([k, n]) => `${COORDINATION[k] ?? k} ${n}`)
       .join(" · ") || "无";
-  let content = `<div class="thought">每 ${forum.interval_weeks ?? 13} 周召开一次，各企业派一名代表，监管不发言。纪要公开，只能引用公开报道；场外交谈只有参与者看得到，这里是研究者的全量视角。聊天本身不改变世界。</div><div class="detail-metrics"><div><span>已召开</span><strong>${history.forums.length}</strong></div><div><span>场外交谈</span><strong>${history.talks.length}</strong></div><div><span>跨企业事实</span><strong>${history.facts.length}</strong></div><div><span>协调承诺与请求</span><strong>${coordination}</strong></div></div><div class="detail-record"><small>承诺：${esc(tally("commitments"))}</small><small>请求：${esc(tally("requests"))}</small><small>被拒绝的非公开披露：${history.rejected}</small></div>`;
+  const outcomes = Object.entries(history.outcomes)
+    .map(([k, n]) => `${ANSWERS[k] ?? "记录员未判断"} ${n}`)
+    .join(" · ");
+  let content = `<div class="thought">每 ${forum.interval_weeks ?? 13} 周召开一次，各企业派一名代表，监管不发言。纪要公开，只能引用公开报道；场外交谈只有参与者看得到，这里是研究者的全量视角。聊天本身不改变世界。</div><div class="detail-metrics"><div><span>已召开</span><strong>${history.forums.length}</strong></div><div><span>场外交谈</span><strong>${history.talks.length}</strong></div><div><span>跨企业事实</span><strong>${history.facts.length}</strong></div><div><span>协调承诺与请求</span><strong>${coordination}</strong></div></div><div class="detail-record"><small>承诺：${esc(tally("commitments"))}</small><small>请求：${esc(tally("requests"))}</small><small>被拒绝的非公开披露：${history.rejected}</small>${outcomes ? `<small>发起人的问题：${esc(outcomes)}</small>` : ""}</div>`;
   content += `<button class="button primary forum-open" data-forum-open ${sessions.length ? "" : "disabled"}>查看完整论坛记录 ↗</button>`;
   content += '<div class="detail-label">历届论坛 <span>发言与场外交谈全文</span></div>';
   content +=
@@ -777,15 +785,20 @@ function talkRecord(talk, publicFacts, w) {
   const extracted =
     lines === null
       ? forumNote(["记录员调用失败，本段没有提取记录；对话全文仍在上方。"])
-      : `<div class="forum-extract"><div class="forum-extract-title">记录员提取</div>${
+      : `<div class="forum-extract"><div class="forum-extract-title">${d.recorded_by === "speakers" ? "说话人声明（内核核对后记录在案）" : "记录员提取"}</div>${
           lines
             .map(
               (l) =>
                 `<div class="${l.tone ? `tone-${l.tone}` : ""}"><b>${esc(l.label)}</b>${esc(l.text)}</div>`,
             )
-            .join("") || "<div>没有提取到披露、说法、承诺或请求。</div>"
+            .join("") ||
+          `<div>${d.recorded_by === "speakers" ? "没有声明披露、说法、承诺或请求。" : "没有提取到披露、说法、承诺或请求。"}</div>`
         }</div>`;
-  return `<section class="forum-talk" data-talk="${esc(d.id ?? "")}"><div class="forum-talk-head"><strong>${esc(d.topic)}</strong><small>${speaker(d.initiator, w)} 发起 · 与 ${others.map((p) => speaker(p, w)).join("、")} · ${d.transcript.length} 轮发言</small></div>${transcript}${d.technical_failure && d.record ? forumNote(["有一次发言调用失败，交谈提前结束。"]) : ""}${extracted}</section>`;
+  // Forum v4 on: what the initiator wanted to learn and what it offered.
+  const ask = d.question
+    ? `<div class="forum-ask"><div><b>想弄清</b>${esc(d.question)}</div>${d.offer ? `<div><b>可提供</b>${esc(d.offer)}</div>` : ""}</div>`
+    : "";
+  return `<section class="forum-talk" data-talk="${esc(d.id ?? "")}"><div class="forum-talk-head"><strong>${esc(d.topic)}</strong><small>${speaker(d.initiator, w)} 发起 · 与 ${others.map((p) => speaker(p, w)).join("、")} · ${d.transcript.length} 轮发言</small></div>${ask}${transcript}${d.technical_failure && d.record ? forumNote(["有一次发言调用失败，交谈提前结束。"]) : ""}${extracted}</section>`;
 }
 function forumSessionRecord(session, talks, w) {
   if (!session.held)
@@ -844,7 +857,12 @@ function renderForum() {
   $("forum-description").textContent =
     `截至第 ${w.week} 周${state.history ? "（历史快照）" : ""}。每 ${forum.interval_weeks ?? 13} 周召开一次，各企业派一名代表发言，纪要公开；场外交谈只有参与者看得到。这里是研究者的全量视角，聊天本身不改变世界。`;
   $("forum-stats").textContent =
-    `${sessions.filter((s) => s.held).length} 届论坛 · ${company ? `${talks.filter((t) => talkInvolves(t, company)).length} / ` : ""}${talks.length} 段场外交谈 · 记录员失败 ${talks.filter((t) => !t.data.record).length} 段`;
+    `${sessions.filter((s) => s.held).length} 届论坛 · ${company ? `${talks.filter((t) => talkInvolves(t, company)).length} / ` : ""}${talks.length} 段场外交谈${
+      // Forum v5 talks have no scribe; only scribe-era talks can have failed.
+      talks.some((t) => t.data.recorded_by !== "speakers")
+        ? ` · 记录员失败 ${talks.filter((t) => !t.data.record).length} 段`
+        : ""
+    }`;
   $("forum-company").innerHTML =
     '<option value="">全部企业</option>' +
     Object.values(w.companies)
@@ -955,14 +973,19 @@ $("map-labels").onclick = () => {
 $("empty-create").onclick = openNew;
 for (const button of document.querySelectorAll("[data-close]"))
   button.onclick = () => button.closest("dialog").close();
-$("new-form").elements.strategy.onchange = (e) => {
+$("new-form").elements.strategy.onchange = safe(async (e) => {
+  const value = e.target.value;
+  let model = "后端 .env 配置的模型";
+  if (value === "deepseek") {
+    const health = await api("/health");
+    model = `${health.model_provider} · ${health.model}`;
+  }
   $("strategy-note").textContent = {
-    deepseek:
-      "使用后端 .env 中的 DeepSeek 配置，推进时会发起付费模型请求；失败会记录并跳过该次决策。",
+    deepseek: `使用后端配置的模型（${model}，由 AI_TOWN_PROVIDER 选择供应商），推进时会发起付费模型请求；失败会记录并跳过该次决策。`,
     utility:
       "期望效用基线按偏好参数和公开执法记录权衡做法收益与预期制裁，可重复运行。",
-  }[e.target.value] ?? "规则策略可重复运行，适合探索完整的合规闭环。";
-};
+  }[value] ?? "规则策略可重复运行，适合探索完整的合规闭环。";
+});
 $("new-form").onsubmit = async (e) => {
   e.preventDefault();
   const form = new FormData(e.currentTarget);
@@ -979,16 +1002,10 @@ $("new-form").onsubmit = async (e) => {
       rule_pack: form.get("rule_pack") || null,
       // Multi-role company A with rule stand-ins; model roles are configured by JSON.
       organizations: form.has("organization") ? [{ company_id: "A" }] : [],
-      // Model representatives (deepseek companies) need the model scribe for side talks.
-      ...(form.has("forum")
-        ? {
-            forum: {
-              enabled: true,
-              scribe_driver: form.get("strategy") === "deepseek" ? "llm" : "rules",
-            },
-          }
-        : {}),
+      ...(form.has("forum") ? { forum: { enabled: true } } : {}),
       ...(form.has("shocks") ? { shocks: { enabled: true } } : {}),
+      // Private hints are about a rule pack's disputed draws (§11.12).
+      ...(form.has("intel") ? { intel: { enabled: true } } : {}),
       ...(Number(form.get("usage_cost")) > 0
         ? { market: { usage_cost: Number(form.get("usage_cost")) } }
         : {}),

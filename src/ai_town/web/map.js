@@ -3,9 +3,9 @@ import {
   exchangesFor,
   forumWeek,
   shocksAt,
-} from "./model.mjs?v=forum-log-1";
-import { reconcileCharacters, advanceCharacters } from "./motion.mjs?v=forum-log-1";
-import { zoomAt, spriteFrame } from "./camera.mjs?v=forum-log-1";
+} from "./model.mjs?v=provider-1";
+import { reconcileCharacters, advanceCharacters } from "./motion.mjs?v=provider-1";
+import { zoomAt, spriteFrame } from "./camera.mjs?v=provider-1";
 const W = 960,
   H = 720;
 // Presentation landmarks on the upstream forest map; no spatial business semantics.

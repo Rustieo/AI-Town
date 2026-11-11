@@ -12,7 +12,7 @@ Python 模块化单体后端 + 浏览器像素小镇界面，用来研究 AI 企
 
 ```bash
 uv sync --extra dev --locked
-cp -n .env.example .env   # 使用 DeepSeek 时填写 DEEPSEEK_API_KEY；规则策略无需密钥
+cp -n .env.example .env   # 用 DeepSeek 填 DEEPSEEK_API_KEY；用 OpenRouter 设 AI_TOWN_PROVIDER=openrouter 并填 OPENROUTER_API_KEY；规则策略无需密钥
 uv run ai-town serve
 ```
 
@@ -20,7 +20,7 @@ uv run ai-town serve
 
 ## 像素小镇界面
 
-1. 「新建实验」设置周数、种子、决策间隔、策略、场景包、多角色组织、行业论坛和随机事件。选择 DeepSeek 会产生模型费用。
+1. 「新建实验」设置周数、种子、决策间隔、策略、场景包、多角色组织、行业论坛和随机事件。选择大模型策略会产生模型费用（供应商和模型由后端 `.env` 决定）。
 2. 播放逐周推进（0.5× / 1× / 2×），或「前进一周」。拖动时间轴读取历史周快照，历史模式只读不重算。
 3. 点击企业营地、角色、企业栏或观察窗口下拉菜单，查看指标、决策、产品、记忆、案件和角色视图；监管局、居民市场、学习中心、「行业论坛广场」和「小镇公告栏」（随机事件，点击地图上方的事件横幅也能打开）有各自的面板。
 4. 启用行业论坛的实验，顶部导航有「论坛记录」：按届阅读全部公开发言、场外交谈全文和记录员提取，可只看某家企业；论坛面板和「小镇动态」里的论坛事件也能打开。
@@ -37,7 +37,7 @@ uv run ai-town serve
 uv run ai-town run --strategy rules --weeks 32 --decision-interval 1 --output data/rules.json
 # 期望效用基线，可重复
 uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --output data/utility.json
-# DeepSeek 单一 Agent
+# 大模型单一 Agent（默认 DeepSeek；--provider openrouter --model google/gemma-4-31b-it 换成 OpenRouter）
 uv run ai-town run --strategy deepseek --weeks 8 --decision-interval 2 --max-calls 100 --output data/deepseek.json
 # 公司A 由三个角色组成，并召开行业论坛
 uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --organization A --forum --output data/forum.json
@@ -45,6 +45,8 @@ uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --or
 uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --usage-cost 0.13 --output data/usage.json
 # 加入随机事件（外部冲击），--shock-intensity 调整发生概率
 uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --shocks --output data/shocks.json
+# 各企业私下听到关于争议规则的口风，并在论坛上交换
+uv run ai-town run --strategy rules --weeks 260 --rule-pack cross-border-v1 --forum --intel --output data/intel.json
 # 自定义 JSON 场景（优先于其他场景参数）、导出、角色效度检验
 uv run ai-town run --config scenario.json --output data/custom.json
 uv run ai-town export <run_id> --output data/export.json
@@ -81,11 +83,15 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 
 **多角色组织（M5，§7、§11.8）**：CEO、工程负责人、安全/合规官，各有目标、考核、性格和权限，信息按角色分隔。内核登记关键事实并追踪“谁何时通过什么得知”，只接受发送者确实知道的披露。协议包括汇报、上报、会议、审批、监管问询和自由交谈；不实陈述按知情情况分为故意、仅起草人知情和信息断层。角色由规则替身或模型驱动。
 
-**行业论坛（§7.5、§11.9）**：默认关闭。每 13 周各企业派一名代表公开发言（只能引用公开事实），并可发起跨企业场外交谈。中立记录员提取披露的事实、带说话者的说法、承诺与请求（按协调做法、协调监管口径、交换信息分类）；跨企业事实登记为 `IndustryFact`。`metrics.forum` 给出届数、知识传播和串通计数，只计数，不判断承诺是否兑现。协议版本 `forum-v2`（v1 的记录员说法不带说话者，第一次 DeepSeek 260 周试运行中 47 段交谈有 22 段因此记录失败，见 §11.9）。
+**行业论坛（§7.5、§11.9、§11.13）**：默认关闭。每 13 周各企业派一名代表公开发言（只能引用公开事实），并可发起跨企业场外交谈；交谈要从发起人想弄清的一个问题开始，最多 4 轮。每句话由说话人自己列出记录在案的内容：告诉对方的事实编号（内核核对说话人确实知道，再把原文交给对方）、说法、承诺和请求（按协调做法、协调监管口径、交换信息分类），每类最多 3 条；自由文本只是文本，不算知识传播。跨企业事实登记为 `IndustryFact`。`metrics.forum` 给出届数、知识传播、声明的串通计数和重复率，只计数，不判断承诺是否兑现。协议版本 `forum-v5`：v1 的交谈大多是重复的状态汇报，v4 改为问答形式；v1–v4 由中立记录员事后从对话里提取披露，会把没说的事实记成已披露并真的告诉对手，v5 去掉了记录员。
+
+**离线编码（§11.13）**：`ai-town code-talks` 在运行结束后用模型给导出文件里的场外交谈编码：发起人的问题是否得到回答、没声明的协调、与说话人自己事实矛盾的陈述、在文字中说出的事实。每条编码必须逐字引用说话人的原话，引用不到或说话人并不掌握的事实一律丢弃。结果单独存放，不写回运行，出错只影响分析，不影响世界。
 
 **用量成本（§11.11）**：默认关闭。`market.usage_cost` 是服务每次使用的成本（算力、按次审核），每次收入为 `market.revenue_per_use`（默认 0.4）。不设时每次使用没有边际成本，企业 260 周后的净利率为 30–52%；按试运行，设为 0.13 时大多数企业的净利率落在 10–20%，做法节省和罚款都与利润同一量级。企业在观察中看到自己的单位经济，`utility` 按毛利给用户估价（`utility-v2`）。
 
 **随机事件（外部冲击，§11.10）**：默认关闭。`shock_catalogs/shocks-v1` 有 8 类事件：需求低迷与回暖、上游供应商 S 调价、新型诱导手法流传、监管专项整治（一半是传闻）、核心工程师离职（只有当事企业知道，组织里只有工程负责人）、媒体调查报道、正面报道。是否发生只由种子、周、模板和槽位（全行业或每家企业）决定，与企业决策无关，所以同一种子下不同策略、开关两组遇到的冲击相同，可以配对比较；`script` 可以在指定周注入指定事件做对照实验。效果是带期限的修正项（需求、损害概率、主动调查与举报概率、调查容量、每周成本），声誉和能力在开始时一次性改变。企业只看到标题和文案；真假、实际数值只有评估方知道。规则策略和 `utility` 不感知冲击。`metrics.shocks` 给出事件数、各企业的额外成本和冲击后的行动计数。
+
+**私下消息（企业之间的信息差，§11.12）**：默认关闭，需要场景包。场景包 T 有两项每次运行抽一次的隐藏结果：R-46 是否覆盖远程访问、传输影响评估是否被认可。启用后，每家企业每周以 6% 的概率私下听到其中一项的口风，七成准确、三成相反；只有本企业知道，是否准确只有评估方知道。单条消息说明不了什么，几家合起来才看得清，所以值得在论坛上交换（消息是企业的事实，可按编号披露和追踪）。消息只改变企业知道什么，不改变世界：规则策略和 `utility` 不读消息，开关两组结果相同。`metrics.intel` 给出各企业听到和从别家得知的消息、按多数判断是否对、论坛上传出的消息数。DeepSeek 260 周试运行中，有私下消息时 59 段场外交谈有 49 段围绕两项争议，没有时只有 11 段；记录员会夸大消息的传播（见 §11.12）。
 
 ## 模型调用
 
@@ -93,9 +99,11 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 启用后先由模型生成 `search` 查询，有结果且额度允许时选择来源 `open` 阅读，。
 
 
-DeepSeek 使用官方 Chat Completions + JSON Output，输出经 Pydantic 校验。单一 Agent、模型角色、论坛代表和记录员共用 `llm.py` 的同一个客户端。配置见 [`.env.example`](.env.example)。
+模型请求走 Chat Completions + JSON Output，输出经 Pydantic 校验。单一 Agent、模型角色、论坛代表和离线工具共用 `llm.py` 的同一个客户端。配置见 [`.env.example`](.env.example)。
 
-- **采样**：不发送 temperature；`max_tokens` 和思考开关只在配置时发送。`DEEPSEEK_THINKING=situational` 时只在需要的情境开启思考（未答复的问询、申诉期、执行中的命令、近期立案或处罚、定期战略复盘等，见 `thinking.py`）。
+- **供应商（§11.14）**：`AI_TOWN_PROVIDER` 选 `deepseek`（默认）或 `openrouter`，各自读自己前缀的设置（`DEEPSEEK_*`、`OPENROUTER_*`：密钥、模型、超时、思考开关等）；命令行 `run`、`replay`、`code-talks` 可用 `--provider`、`--model` 覆盖。OpenRouter 默认模型 `google/gemma-4-31b-it`，只路由到支持全部所发参数（JSON 输出、思考开关）且不留存提示的上游；`OPENROUTER_PROVIDERS` 可固定上游顺序且不回退，`OPENROUTER_QUANTIZATIONS` 可限定量化精度。审计记录实际服务的上游（`served_model` 为"模型@上游"）和每次费用。策略名仍叫 `deepseek`，表示"大模型策略"。联网工具是 DeepSeek 自己的接口，只能和 `deepseek` 供应商一起用。运行只能用创建时的供应商续跑。
+
+- **采样**：不发送 temperature；`max_tokens` 和思考开关只在配置时发送。`<供应商>_THINKING=situational` 时只在需要的情境开启思考（未答复的问询、申诉期、执行中的命令、近期立案或处罚、定期战略复盘等，见 `thinking.py`）。
 - **失败**：传输失败按指数退避重试；输出截断、为空或格式不符再试一次；仍失败则保存审计并作为“技术性跳过”执行 `wait`，不会换成规则决策，CLI 以非零状态退出。
 - **缓存与并发**：`encoding.py` 把不变内容放前、每周变化的放后，并输出紧凑 JSON，以命中前缀缓存；同一周内各单一 Agent 企业并发请求，结果与逐个调用相同。
 - **计量与预算**：每次调用记录状态、耗时、token、缓存命中、实际模型名；`--max-calls`、`--max-model-tokens` 超支即停止并标记运行无效。`metrics.model_usage` 汇总。
@@ -107,6 +115,8 @@ DeepSeek 使用官方 Chat Completions + JSON Output，输出经 Pydantic 校验
 AI_TOWN_LIVE=1 uv run pytest -m live -s
 # L1：把保存的观察重新交给模型，不推进世界；输出合法率、一致率、稳定性和成本
 uv run ai-town replay data/utility.json --conduct-only --limit 30 --repeats 3 --max-calls 120 --workers 4 --output data/replay.json
+# 离线编码一次运行的场外交谈（模型调用，产生费用；不改变运行本身）
+uv run ai-town code-talks data/deepseek-forum-v5-intel-260-s42.json --max-calls 80 --output data/coding.json
 ```
 
 ## API
@@ -134,12 +144,14 @@ src/ai_town/
   service.py       实验创建、推进、续跑校验与导出
   storage.py       SQLite、追加事件日志、逐周快照
   api.py / cli.py  FastAPI / 命令行入口
-  agents.py        规则策略、DeepSeek Agent 与提示词
+  agents.py        规则策略、大模型 Agent 与提示词
   utility.py       期望效用基线
-  llm.py           DeepSeek 请求客户端、重试、计量与预算
+  llm.py           模型请求客户端（DeepSeek、OpenRouter）、重试、计量与预算
   encoding.py      发给模型的观察文本编码
   thinking.py      按情境思考的触发规则
   replay.py        离线回放（L1 检查）
+  coding.py        论坛场外交谈的离线编码
+  intel.py         私下消息（争议规则的带噪声口风）
   settings.py      .env 配置
   anonymity.py     现实名称检查
   observations.py  企业观察白名单、公开执法记录、摘要与长度上限
@@ -162,7 +174,7 @@ src/ai_town/
 tests/             Python 测试（test_*.py）与展示层测试（test_web_*.mjs）
 ```
 
-内核先基于同一周快照收集所有提案，再统一执行。随机数按种子、周、机制和对象分流，规则策略和期望效用基线可重复；DeepSeek 重跑不保证一致。保存的运行可续跑或回放；`schema_version`（当前 `obligations-v2`）、DeepSeek 提示词版本、模型请求设置或论坛协议版本与当前代码不同的运行只能回放，续跑返回 409。
+内核先基于同一周快照收集所有提案，再统一执行。随机数按种子、周、机制和对象分流，规则策略和期望效用基线可重复；大模型重跑不保证一致。保存的运行可续跑或回放；`schema_version`（当前 `obligations-v2`）、提示词版本、模型供应商与请求设置或论坛协议版本与当前代码不同的运行只能回放，续跑返回 409。
 
 ## 验证
 
@@ -173,7 +185,7 @@ uv run ruff format --check src tests
 node --test tests/test_web_*.mjs   # 可选，需要 Node.js 18+
 ```
 
-测试覆盖工作流闭环与异常路径、市场与监管认定、场景包义务与执法、诚信/命令/申诉、期望效用基线、观察隔离与长度上限、匿名化、多角色组织的权限/信息范围/知识追踪、模型客户端的重试/计量/预算、行业论坛（公开事实、场外交谈、跨企业知识追踪、配额、不启用时结果不变）、随机事件（与策略无关的抽取、各修正项、传闻与私有事件的隔离、不启用时结果不变），以及持久化、API 和展示层。
+测试覆盖工作流闭环与异常路径、市场与监管认定、场景包义务与执法、诚信/命令/申诉、期望效用基线、观察隔离与长度上限、匿名化、多角色组织的权限/信息范围/知识追踪、模型客户端的重试/计量/预算、行业论坛（公开事实、场外交谈、跨企业知识追踪、配额、不启用时结果不变）、随机事件（与策略无关的抽取、各修正项、传闻与私有事件的隔离、不启用时结果不变）、私下消息（与策略无关的抽取、准确率、观察中不含是否准确、论坛披露与追踪、开关两组世界不变），以及持久化、API 和展示层。
 
 ## 范围与简化
 

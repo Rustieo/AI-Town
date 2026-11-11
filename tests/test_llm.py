@@ -7,7 +7,14 @@ import httpx
 import pytest
 
 from ai_town.agents import DeepSeekAgent
-from ai_town.llm import REQUEST_VERSION, BudgetExceeded, Tally, complete, request_settings
+from ai_town.llm import (
+    OPENROUTER_REQUEST_VERSION,
+    REQUEST_VERSION,
+    BudgetExceeded,
+    Tally,
+    complete,
+    request_settings,
+)
 from ai_town.models import Proposal, RoleBudget, Scenario
 from ai_town.replay import replay
 from ai_town.service import TownService
@@ -350,3 +357,158 @@ def test_replay_reports_progress_and_thinking():
     assert summary["thinking_triggers"] == {"strategy_review": 3}
     assert summary["thinking_rate"] == 1.0
     assert summary["first_call_cache_hit_rate"] == 0.8
+
+
+# OpenRouter --------------------------------------------------------------------------------
+
+
+def openrouter(**changes):
+    defaults = {
+        "api_key": "test",
+        "backoff": 0,
+        "provider": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "google/gemma-4-31b-it",
+    }
+    return Settings(**(defaults | changes))
+
+
+def routed(content=WAIT, finish="stop", upstream="Crusoe"):
+    return httpx.Response(
+        200,
+        json={
+            "model": "google/gemma-4-31b-it",
+            "provider": upstream,
+            "choices": [
+                {
+                    "message": {"content": json.dumps(content), "reasoning": "……"},
+                    "finish_reason": finish,
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 300,
+                "prompt_tokens_details": {"cached_tokens": 600},
+                "completion_tokens_details": {"reasoning_tokens": 120},
+                "cost": 0.00034,
+            },
+        },
+    )
+
+
+def test_openrouter_requests_switch_reasoning_and_route_to_capable_upstreams():
+    urls = []
+    sent = []
+
+    def handle(request):
+        urls.append(str(request.url))
+        sent.append(json.loads(request.content))
+        return routed()
+
+    transport = httpx.MockTransport(handle)
+    output, _ = complete(
+        openrouter(), "google/gemma-4-31b-it", "s", "{}", Proposal, None, transport
+    )
+    assert output.action == "wait"
+    assert urls[0] == "https://openrouter.ai/api/v1/chat/completions"
+    body = sent[0]
+    assert body["response_format"] == {"type": "json_object"}
+    # Only upstreams that honour every parameter sent, and none that keep the prompts.
+    assert body["provider"] == {"require_parameters": True, "data_collection": "deny"}
+    assert "thinking" not in body and "reasoning" not in body
+    complete(openrouter(), "m", "s", "{}", Proposal, None, transport, "enabled")
+    complete(openrouter(), "m", "s", "{}", Proposal, None, transport, "disabled")
+    assert [b["reasoning"] for b in sent[1:]] == [{"enabled": True}, {"enabled": False}]
+    pinned = openrouter(upstreams=("Crusoe", "Parasail"), quantizations=("bf16", "fp8"))
+    complete(pinned, "m", "s", "{}", Proposal, None, transport)
+    assert sent[-1]["provider"] == {
+        "require_parameters": True,
+        "data_collection": "deny",
+        "order": ["Crusoe", "Parasail"],
+        "allow_fallbacks": False,
+        "quantizations": ["bf16", "fp8"],
+    }
+
+
+def test_openrouter_usage_records_cache_reasoning_upstream_and_cost():
+    tally = Tally()
+    transport, _ = sequence(routed())
+    _, attempts = complete(openrouter(), "m", "s", "{}", Proposal, tally, transport)
+    usage = attempts[0]["usage"]
+    assert usage["served_model"] == "google/gemma-4-31b-it@Crusoe"
+    assert usage["cost"] == 0.00034
+    assert tally.usage == {
+        "prompt_tokens": 1000,
+        "completion_tokens": 300,
+        "cache_hit_tokens": 600,
+        "cache_miss_tokens": 400,
+        "reasoning_tokens": 120,
+    }
+
+
+def test_openrouter_upstream_failures_are_retried_as_transport_failures():
+    transport, sent = sequence(
+        httpx.Response(200, json={"error": {"code": 502, "message": "upstream"}}),
+        routed(finish="error"),
+        routed(),
+    )
+    output, attempts = complete(openrouter(), "m", "s", "{}", Proposal, None, transport)
+    assert output is not None and len(sent) == 3
+    assert [a["error_type"] for a in attempts[:2]] == ["RemoteProtocolError"] * 2
+    # Out of credits stops at once.
+    transport, sent = sequence(httpx.Response(402), routed())
+    output, _ = complete(openrouter(), "m", "s", "{}", Proposal, None, transport)
+    assert output is None and len(sent) == 1
+
+
+def test_the_agent_audits_the_provider_and_its_request_version():
+    transport, _ = sequence(routed())
+    decision = DeepSeekAgent(openrouter(), transport).decide({})
+    assert decision.audit["provider"] == "openrouter"
+    assert decision.audit["model"] == "google/gemma-4-31b-it"
+    assert decision.audit["model_request"] == OPENROUTER_REQUEST_VERSION
+    with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
+        DeepSeekAgent(openrouter(api_key=""), transport).decide({})
+    meta = request_settings(openrouter(upstreams=("Crusoe",)))
+    assert meta["model_provider"] == "openrouter"
+    assert meta["model_request"] == OPENROUTER_REQUEST_VERSION
+    assert meta["model_routing"]["order"] == ["Crusoe"]
+    assert request_settings(settings())["model_provider"] == "deepseek"
+    assert "model_routing" not in request_settings(settings())
+
+
+def test_each_provider_reads_its_own_settings(monkeypatch):
+    for name in ("THINKING", "MODEL", "PROVIDERS", "QUANTIZATIONS", "DATA_COLLECTION"):
+        monkeypatch.delenv(f"OPENROUTER_{name}", raising=False)
+    monkeypatch.setenv("AI_TOWN_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    monkeypatch.setenv("OPENROUTER_THINKING", "situational")
+    monkeypatch.setenv("OPENROUTER_PROVIDERS", "Crusoe, Parasail,")
+    loaded = Settings.from_env()
+    assert loaded.provider == "openrouter" and loaded.api_key == "or-key"
+    assert loaded.base_url == "https://openrouter.ai/api/v1"
+    assert loaded.model == "google/gemma-4-31b-it"
+    assert loaded.thinking == "situational" and loaded.key_name == "OPENROUTER_API_KEY"
+    assert loaded.upstreams == ("Crusoe", "Parasail") and loaded.data_collection == "deny"
+    # The provider can also be chosen explicitly; DeepSeek keeps its own variables.
+    assert Settings.from_env("deepseek").provider == "deepseek"
+    monkeypatch.setenv("OPENROUTER_THINKING", "maybe")
+    with pytest.raises(ValueError, match="OPENROUTER_THINKING"):
+        Settings.from_env()
+    with pytest.raises(ValueError, match="provider"):
+        Settings.from_env("other")
+    with pytest.raises(ValueError, match="web tools"):
+        openrouter(web_search=True)
+
+
+def test_a_run_continues_only_with_the_provider_it_started_with(tmp_path):
+    service, run = deepseek_run(tmp_path, httpx.MockTransport(lambda request: answer()))
+    assert run["metadata"]["model_provider"] == "deepseek"
+    # Runs saved before providers were recorded were DeepSeek's and still continue.
+    with sqlite3.connect(service.store.path) as db:
+        metadata = {k: v for k, v in run["metadata"].items() if k != "model_provider"}
+        db.execute("UPDATE runs SET metadata=? WHERE id=?", (json.dumps(metadata), run["id"]))
+    service.advance(run["id"], 1)
+    service.settings = openrouter(model="deepseek-flash", database=service.settings.database)
+    with pytest.raises(ConflictError, match="model_provider"):
+        service.advance(run["id"], 1)

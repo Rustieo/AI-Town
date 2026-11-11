@@ -8,6 +8,7 @@ from .agents import Agent
 from .conduct import OUTCOME_LABELS, ConductOperations
 from .governance import HopSpecPlaceholder
 from .integrity import IntegrityOperations
+from .intel import IntelOperations
 from .market import demand_shares, sample_count
 from .memory import record
 from .models import (
@@ -51,6 +52,7 @@ class Kernel(
     OrganizationOperations,
     ForumOperations,
     ShockOperations,
+    IntelOperations,
 ):
     def __init__(
         self, scenario: Scenario, world: World | None = None, role_drivers: dict | None = None
@@ -71,6 +73,7 @@ class Kernel(
         self.init_orgs()
         self.init_forum()
         self.init_shocks()
+        self.init_intel()
         market = scenario.market
         if market.usage_cost > 0 and self.world.usage is None:
             self.world.usage = UsageState(
@@ -124,6 +127,8 @@ class Kernel(
             self.complete(event)
         # External shocks of the week, seen before the forum and any decision (§11.10).
         self.draw_shocks()
+        # Private hints about the rule draws, also before the forum and decisions (§11.12).
+        self.draw_intel()
         self.deliver_messages()
         # Companies decide on what their representatives learned at the forum.
         if self.forum_due():

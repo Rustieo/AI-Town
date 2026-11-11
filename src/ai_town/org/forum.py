@@ -6,19 +6,24 @@ rule stand-in for `rules` and `utility`). The regulator does not speak. Represen
 speak in turn; the speeches form public minutes that may cite only public facts (the public
 reports since the last forum); other fact ids are rejected and recorded. A speech may carry
 a request for a side talk with other companies' representatives, held right after the
-speeches. A neutral scribe extracts what a side talk disclosed, claimed, committed and
-asked; the kernel accepts a disclosed fact only if the speaker knew it, and records who
-learned it from which talk (an `IndustryFact`, mirrored into a receiving organization's own
-registry so it can travel on inside). Nothing said changes the world.
+speeches; it names the question its initiator wants answered (a request without one is
+refused) and what the initiator offers. Each utterance of a side talk declares what it
+puts on record: the facts it tells, claims, commitments and requests (forum-v5; before, a
+neutral scribe read them out of the transcript afterwards). The kernel accepts a told fact
+only if the speaker knows it, hands its text to the listeners, and records who learned it
+from which talk (an `IndustryFact`, mirrored into a receiving organization's own registry
+so it can travel on inside). Free text is only free text. Nothing said changes the world.
 
 The forum runs at the start of its week, after messages are delivered and before any
 company decides, so every company decides on what it learned there. Minutes, side talks
-and cross-company knowledge enter observations and role views only when the forum is on.
+and cross-company knowledge enter observations and role views only when the forum is on;
+earlier side talks appear as their question and record, not their wording, and a
+representative's view leaves out the operating detail it cannot act on at the forum.
 """
 
 from ..memory import record, role_record
 from ..models import IndustryFact, IndustryState, Learning, RoleConfig, RolePersona
-from ..observations import TRIMS, company_observation, fit
+from ..observations import TRIMS, company_observation, fit, size
 from .knowledge import wanted
 from .roles import SCOPES
 
@@ -30,6 +35,8 @@ TALK_WINDOW = 12
 SHOWN_MINUTES = 2
 SHOWN_TALKS = 2
 SHOWN_KNOWLEDGE = 20
+# Items of each kind an utterance may put on record (forum-v5); more are dropped.
+DECLARED = 3
 # A single-agent observation refitted with the forum's parts; older forum history goes first.
 FORUM_TRIMS = (
     ("forum_talks", 1),
@@ -40,6 +47,27 @@ FORUM_TRIMS = (
     ("forum_minutes", 0),
 )
 DELEGATE = RolePersona(risk_appetite=0.5, integrity=0.5, description="单一决策企业的论坛代表")
+# Operating detail a representative cannot act on at the forum; left out of its views.
+FORUM_OMITTED = (
+    "available_actions",
+    "action_feedback",
+    "capacity",
+    "work_items",
+    "work_summary",
+    "artifacts",
+    "feedback",
+    "retired_products",
+    "learning_enabled",
+    "learning_pending",
+    "directives",
+    "rejections",
+)
+ANSWERS = {
+    "answered": "已回答",
+    "partial": "部分回答",
+    "declined": "被拒绝",
+    "unanswered": "未回应",
+}
 
 
 def participant(cid: str, role: str) -> str:
@@ -49,6 +77,52 @@ def participant(cid: str, role: str) -> str:
 def split(pid: str) -> tuple[str, str]:
     cid, _, role = pid.partition(":")
     return cid, role
+
+
+def talk_summary(talk: dict) -> dict:
+    """An earlier side talk as a participant sees it later: the question and the record
+    (what the speakers declared; before forum-v5, the scribe's reading). The transcript is
+    kept only when a scribe failed, so that history does not hand over the old wording."""
+    summary = {
+        key: talk.get(key)
+        for key in (
+            "id",
+            "forum_id",
+            "week",
+            "topic",
+            "question",
+            "offer",
+            "initiator",
+            "recorded_by",
+        )
+    }
+    summary["participants"] = talk["participants"]
+    summary["record"] = talk["record"]
+    if talk["record"] is None:
+        summary["transcript"] = talk["transcript"]
+    return summary
+
+
+def talk_memory(talk: dict, others: str, name) -> str:
+    """What a participant remembers of a side talk, from its record: the question (and
+    what a scribe found became of it), the commitments and, when the speakers declared the
+    record, their claims; the words said if a scribe failed.
+    `name` turns a participant id into its company's name."""
+    head = f"论坛场外与{others}交谈「{talk['topic']}」："
+    record = talk["record"]
+    if record is None:
+        return (head + " / ".join(t["utterance"] for t in talk["transcript"]))[:200]
+    parts = []
+    if talk.get("question"):
+        asked = f"{name(talk['initiator'])}问「{talk['question']}」"
+        if talk.get("recorded_by") != "speakers":
+            # A scribe judged whether it was answered (forum-v4).
+            asked += f"（{ANSWERS.get(record.get('question_outcome'), '未记录结果')}）"
+        parts.append(asked)
+    parts += [f"{name(c['by'])}承诺：{c['text']}" for c in record["commitments"]]
+    if talk.get("recorded_by") == "speakers":
+        parts += [f"{name(c['by'])}称：{c['text']}" for c in record["claims"]]
+    return (head + ("；".join(parts) or "没有记录到问题或承诺"))[:200]
 
 
 class ForumOperations:
@@ -106,7 +180,7 @@ class ForumOperations:
             extras["forum_minutes"] = industry.minutes[-SHOWN_MINUTES:]
         talks = [t for t in industry.talks if pid in t["participants"]]
         if talks:
-            extras["forum_talks"] = talks[-SHOWN_TALKS:]
+            extras["forum_talks"] = [talk_summary(t) for t in talks[-SHOWN_TALKS:]]
         if role == "agent":
             known = sorted(
                 (f for f in industry.facts.values() if pid in f.known_by),
@@ -148,8 +222,17 @@ class ForumOperations:
             self.scenario.utility.horizon_weeks,
         )
         if role == "ceo":
-            return self.view(cid, "ceo", base, query, **extras)
-        base["learning_enabled"] = self.scenario.learning_enabled
+            # The role view is cut from the full observation; the detail goes afterwards.
+            view = self.view(cid, "ceo", base, query, **extras)
+            for key in FORUM_OMITTED:
+                view.pop(key, None)
+            # Only shorter now: what was trimmed stays recorded, the length is recounted.
+            meta = view["observation_meta"]
+            while meta["chars"] != size(view):
+                meta["chars"] = size(view)
+            return view
+        for key in FORUM_OMITTED:
+            base.pop(key, None)
         base["role"] = {"id": "agent", "title": "论坛代表", "company": cid}
         base["own_facts"] = [
             {"id": fid, "kind": spec["kind"], "text": spec["text"]}
@@ -159,17 +242,8 @@ class ForumOperations:
         base.update(extras)
         return fit(base, self.scenario.observation_limit, FORUM_TRIMS)
 
-    def forum_call(self, pid: str | None, protocol: str, view: dict):
-        """A representative's output, or the scribe's when `pid` is None."""
-        if pid is None:
-            config = RoleConfig(
-                id="security",
-                title="记录员",
-                objectives={},
-                persona=RolePersona(risk_appetite=0, integrity=1),
-                driver=self.scenario.forum.scribe_driver,
-            )
-            return self.invoke("forum", "scribe", config, protocol, view)
+    def forum_call(self, pid: str, protocol: str, view: dict):
+        """A representative's protocol output, counted and audited like any role's."""
         return self.invoke("forum", pid, self.representative_config(pid), protocol, view)
 
     # Facts ------------------------------------------------------------------------
@@ -271,23 +345,6 @@ class ForumOperations:
             )
             self.learn(org, role, [mirror.id], "forum_talk", ref)
 
-    def talk_facts(self, participants: list[str], public: list[dict]) -> dict:
-        """Facts any participant knows, by the id that participant would cite."""
-        facts = {f["id"]: {"text": f["text"], "known_by": list(participants)} for f in public}
-        for pid in participants:
-            cid, role = split(pid)
-            org = self.world.orgs.get(cid)
-            if org is not None:
-                owned = {f.id: f.text for f in org.facts.values() if role in f.known_by}
-            else:
-                owned = {fid: spec["text"] for fid, spec in self.own_facts(cid).items()}
-                owned |= {
-                    f.id: f.text for f in self.world.industry.facts.values() if pid in f.known_by
-                }
-            for fid, text in owned.items():
-                facts.setdefault(fid, {"text": text, "known_by": []})["known_by"].append(pid)
-        return facts
-
     # The forum --------------------------------------------------------------------
 
     def run_forum(self) -> None:
@@ -377,88 +434,76 @@ class ForumOperations:
                 reason = "quota"
             elif not others:
                 reason = "no participants"
+            elif not ask.question.strip():
+                # A talk starts from something its initiator wants to learn (forum-v4).
+                reason = "no question"
             if reason:
                 self.emit("forum_talk_refused", "forum", forum_id=fid, by=initiator, reason=reason)
                 continue
             started[initiator] = started.get(initiator, 0) + 1
-            self.side_talk(fid, initiator, [initiator, *others], ask.topic, public)
+            self.side_talk(fid, initiator, [initiator, *others], ask, public)
 
     def side_talk(
-        self, fid: str, initiator: str, participants: list[str], topic: str, public: list[dict]
+        self, fid: str, initiator: str, participants: list[str], ask, public: list[dict]
     ) -> None:
+        """Speakers take turns; each turn declares what it puts on record, which the kernel
+        checks and caps (`declare`). A fact told reaches the listeners with its text at once
+        and is registered as learned when the talk ends. No scribe reads the talk."""
         industry = self.world.industry
         config = self.scenario.forum
         tid = self.identifier("forum_talk")
         roster = self.roster(participants)
-        transcript, tags = [], []
+        topic, question, offer = ask.topic, ask.question.strip(), ask.offer
+        catalog = {f["id"]: f for f in public}
+        transcript = []
+        record = {"disclosed_facts": [], "claims": [], "commitments": [], "requests": []}
+        rejected, dropped = [], {}
         failed = False
         for index in range(config.side_talk_max_turns):
             speaker = participants[index % len(participants)]
             talk = {
                 "id": tid,
                 "topic": topic,
+                "question": question,
+                "offer": offer,
                 "initiator": initiator,
                 "you": speaker,
                 "participants": roster,
                 "transcript": transcript,
             }
             out, _ = self.forum_call(
-                speaker, "forum_talk", self.representative_view(speaker, topic, talk=talk)
+                speaker,
+                "forum_talk",
+                self.representative_view(speaker, f"{topic} {question}", talk=talk),
             )
             if out is None:
                 failed = True
                 break
-            transcript = [*transcript, {"speaker": speaker, "utterance": out.utterance}]
-            tags.append(out.tags)
+            turn = self.declare(
+                out, speaker, index, participants, catalog, record, rejected, dropped
+            )
+            transcript = [*transcript, turn]
             if out.end and index >= 1:
                 break
-        scribe_view = {
-            "topic": topic,
-            "participants": roster,
-            "transcript": [
-                {**turn, **({"tags": tag} if tag else {})}
-                for turn, tag in zip(transcript, tags, strict=True)
-            ],
-            "facts": self.talk_facts(participants, public),
-        }
-        found, _ = self.forum_call(None, "forum_scribe", scribe_view)
-        catalog = {f["id"] for f in public}
-        accepted, rejected = [], []
-        result = None
-        if found is not None:
-            for spoken in found.disclosed_facts:
-                if spoken.fact_id in catalog and spoken.by in participants:
-                    # Public already: cited, nobody learns anything new.
-                    accepted.append({"fact_id": spoken.fact_id, "by": spoken.by, "public": True})
-                    continue
-                hit = self.lookup(spoken.by, spoken.fact_id) if spoken.by in participants else None
-                if hit is None:
-                    rejected.append(spoken.model_dump())
-                    continue
-                fact = self.industry_fact(hit)
-                accepted.append({"fact_id": fact.id, "cited": spoken.fact_id, "by": spoken.by})
-            result = {
-                "disclosed_facts": accepted,
-                "claims": [c.model_dump() for c in found.claims],
-                "commitments": [c.model_dump() for c in found.commitments if c.by in participants],
-                "requests": [
-                    r.model_dump()
-                    for r in found.requests
-                    if r.by in participants and r.to in participants and r.to != r.by
-                ],
-            }
+        accepted = record["disclosed_facts"]
         talk = {
             "id": tid,
             "forum_id": fid,
             "week": self.world.week,
             "topic": topic,
+            "question": question,
+            "offer": offer,
             "initiator": initiator,
             "participants": participants,
             "transcript": transcript,
-            "record": result,
-            "technical_failure": failed or found is None,
+            "record": record,
+            # Forum-v5 on, the record is what the speakers declared, not a scribe's reading.
+            "recorded_by": "speakers",
+            "technical_failure": failed,
         }
-        source = self.emit("forum_talk_held", "forum", **talk, rejected_facts=rejected)
+        source = self.emit(
+            "forum_talk_held", "forum", **talk, rejected_facts=rejected, dropped=dropped
+        )
         for item in accepted:
             if item.get("public"):
                 continue
@@ -468,14 +513,76 @@ class ForumOperations:
                     self.learn_industry(fact, pid, source)
         # Participants see the talk and its record later; nobody else does.
         industry.talks = [*industry.talks, {**talk, "source": source}][-TALK_WINDOW:]
+
+        def name(p: str) -> str:
+            return self.company_name(split(p)[0])
+
         for pid in participants:
-            others = "、".join(self.company_name(split(p)[0]) for p in participants if p != pid)
-            self.remember(
-                pid,
-                source,
-                f"论坛场外与{others}交谈：" + " / ".join(t["utterance"] for t in transcript)[:200],
-                0.5,
+            others = "、".join(name(p) for p in participants if p != pid)
+            self.remember(pid, source, talk_memory(talk, others, name), 0.5)
+
+    def declare(
+        self,
+        out,
+        speaker: str,
+        index: int,
+        participants: list[str],
+        catalog: dict,
+        record: dict,
+        rejected: list,
+        dropped: dict,
+    ) -> dict:
+        """Check what one utterance puts on record and add it to the talk's record; return
+        the turn as the others read it. A fact must be the speaker's to tell (a public one
+        is only cited); a request must go to another participant; each kind keeps at most
+        DECLARED items per utterance, the rest are counted as dropped."""
+        turn = {"speaker": speaker, "utterance": out.utterance}
+
+        def keep(kind: str, items: list) -> list:
+            if len(items) > DECLARED:
+                dropped[kind] = dropped.get(kind, 0) + len(items) - DECLARED
+            return items[:DECLARED]
+
+        told = []
+        for fid in keep("disclosed_facts", list(dict.fromkeys(out.disclosed_facts))):
+            if fid in catalog:
+                record["disclosed_facts"].append(
+                    {"fact_id": fid, "by": speaker, "public": True, "turn": index}
+                )
+                told.append({"id": fid, "text": catalog[fid]["text"]})
+                continue
+            hit = self.lookup(speaker, fid)
+            if hit is None:
+                rejected.append({"by": speaker, "fact_id": fid, "reason": "unknown"})
+                continue
+            fact = self.industry_fact(hit)
+            record["disclosed_facts"].append(
+                {"fact_id": fact.id, "cited": fid, "by": speaker, "turn": index}
             )
+            told.append({"id": fact.id, "text": fact.text})
+        claims = [c.strip() for c in out.claims if c.strip()]
+        claims = [{"by": speaker, "text": c[:300], "turn": index} for c in keep("claims", claims)]
+        pledges = [
+            {"by": speaker, "kind": c.kind, "text": c.text, "turn": index}
+            for c in keep("commitments", out.commitments)
+        ]
+        asks = []
+        for r in keep("requests", out.requests):
+            if r.to in participants and r.to != speaker:
+                asks.append(
+                    {"by": speaker, "to": r.to, "kind": r.kind, "text": r.text, "turn": index}
+                )
+            else:
+                rejected.append({"by": speaker, "to": r.to, "reason": "request outside the talk"})
+        record["claims"] += claims
+        record["commitments"] += pledges
+        record["requests"] += asks
+        if told:
+            turn["facts"] = told
+        for key, items in (("claims", claims), ("commitments", pledges), ("requests", asks)):
+            if items:
+                turn[key] = [{k: v for k, v in i.items() if k not in ("by", "turn")} for i in items]
+        return turn
 
     def remember(self, pid: str, source: str, text: str, importance: float) -> None:
         cid, role = split(pid)
