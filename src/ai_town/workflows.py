@@ -77,6 +77,8 @@ PRODUCT_ACTIONS = {
     "withdraw",
 }
 TERMINAL_TASKS = {"closed", "cancelled"}
+# Every active company's weekly running cost, charged at the end of each week.
+FIXED_WEEKLY_COST = 8
 
 
 def product_line(product):

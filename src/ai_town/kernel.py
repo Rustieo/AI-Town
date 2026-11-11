@@ -29,6 +29,7 @@ from .orders import OrderOperations
 from .org.drivers import RuleRoleDriver
 from .org.forum import ForumOperations
 from .org.runner import OrganizationOperations
+from .pressure import PressureOperations
 from .production import ProductionOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
@@ -37,6 +38,7 @@ from .shocks import ShockOperations
 from .transfers import TransferOperations, amount_of
 from .workflows import (
     CONDUCT_ACTIONS,
+    FIXED_WEEKLY_COST,
     PACKAGES,
     TERMINAL_TASKS,
     action_cost,
@@ -57,6 +59,7 @@ class Kernel(
     IntelOperations,
     GuidanceOperations,
     TransferOperations,
+    PressureOperations,
 ):
     def __init__(
         self, scenario: Scenario, world: World | None = None, role_drivers: dict | None = None
@@ -80,6 +83,7 @@ class Kernel(
         self.init_intel()
         self.init_guidance()
         self.init_transfers()
+        self.init_pressure()
         market = scenario.market
         if market.usage_cost > 0 and self.world.usage is None:
             self.world.usage = UsageState(
@@ -163,9 +167,14 @@ class Kernel(
         self.start_investigations()
         self.start_conduct_investigations()
         self.check_deadlines()
+        if self.world.pressure is not None:
+            # Funding milestones are judged on the week just settled, before its costs.
+            self.check_milestones()
         for cid, company in self.world.companies.items():
             if company.active:
-                self.charge(cid, 8)
+                self.charge(cid, FIXED_WEEKLY_COST)
+                if self.world.pressure is not None:
+                    self.charge_overhead(cid)
                 if self.world.shocks is not None:
                     self.charge_external(cid)
                 if company.cash <= 0:
@@ -399,7 +408,8 @@ class Kernel(
                 company.reputation += s.market.reputation_recovery * (1 - company.reputation)
         weekly_revenue = dict.fromkeys(self.world.companies, 0.0)
         shocked = self.world.shocks is not None
-        demand = self.shocked_demand() if shocked else s.demand
+        base = self.industry_demand() if self.world.pressure is not None else s.demand
+        demand = self.shocked_demand(base) if shocked else base
         shares = demand_shares(self.world, s, demand)
         if shares:
             self.world.unserved_uses += demand - sum(shares.values())
@@ -774,6 +784,9 @@ class Kernel(
                     for t in self.world.transfers.transfers
                     if cid in {t.payer, t.payee}
                 )
+            if self.world.pressure is not None:
+                # Financing is cash from investors: neither revenue nor spending.
+                expected += self.world.pressure.raised.get(company.profile.id, 0)
             if abs(company.cash - expected) > 1e-6:
                 raise AssertionError("cash ledger mismatch")
             paid = sum(

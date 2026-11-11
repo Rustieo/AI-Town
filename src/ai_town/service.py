@@ -26,6 +26,8 @@ from .observations import company_observation
 from .org.drivers import RuleRoleDriver, make_drivers
 from .org.protocols import FORUM_VERSION, PROMPT_TEXTS, PROTOCOL_VERSION
 from .org.validity import validity_report
+from .pressure import DEMAND_NOTE, PRESSURE_VERSION
+from .pressure import NOTE as PRESSURE_NOTE
 from .rulepack import digest
 from .settings import Settings
 from .shocks import SHOCK_VERSION, catalog_digest
@@ -86,6 +88,8 @@ def check_anonymity(scenario: Scenario) -> None:
         found += leaks([GUIDANCE_NOTE, JOINT_NOTE, *GUIDANCE_TEXTS.values()])
     if scenario.transfers.enabled:
         found += leaks(TRANSFER_NOTE)
+    if scenario.pressure.enabled:
+        found += leaks([PRESSURE_NOTE, DEMAND_NOTE, scenario.pressure.model_dump()])
     if found:
         raise ValueError(
             "scenario names real-world entities a model could recall: "
@@ -190,6 +194,15 @@ class TownService:
             "transfers": (
                 {"version": TRANSFER_VERSION, "max_amount": scenario.transfers.max_amount}
                 if scenario.transfers.enabled
+                else None
+            ),
+            # Survival pressure: overhead, funding milestones and demand path, when enabled.
+            "pressure": (
+                {
+                    "version": PRESSURE_VERSION,
+                    **scenario.pressure.model_dump(mode="json", exclude={"enabled"}),
+                }
+                if scenario.pressure.enabled
                 else None
             ),
             # §7.9: rule stand-ins are checked here; model roles need `ai-town validity`.
@@ -313,6 +326,13 @@ class TownService:
             ):
                 raise ConflictError(
                     "run was created with other transfers. Replay it or create a new run"
+                )
+            if (
+                scenario.pressure.enabled
+                and (run["metadata"].get("pressure") or {}).get("version") != PRESSURE_VERSION
+            ):
+                raise ConflictError(
+                    "run was created with other survival pressure. Replay it or create a new run"
                 )
             kernel = Kernel(
                 scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)

@@ -26,6 +26,50 @@ def model_settings(args) -> Settings:
     return settings
 
 
+def world_options(parser, weeks: int) -> None:
+    """Scenario flags shared by `run` and `sweep`."""
+    parser.add_argument("--weeks", type=int, default=weeks)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--decision-interval", type=int, default=4)
+    parser.add_argument("--rule-pack", help="Obligation pack name, e.g. cross-border-v1")
+    parser.add_argument(
+        "--usage-cost",
+        type=float,
+        default=0.0,
+        help="Cost of serving one use (compute, moderation); 0 keeps zero marginal cost",
+    )
+    parser.add_argument(
+        "--shocks",
+        action="store_true",
+        help="Draw external shocks from the shocks-v1 catalog (demand, costs, harm, staff, ...)",
+    )
+    parser.add_argument(
+        "--shock-intensity",
+        type=float,
+        default=1.0,
+        help="Multiplies every shock's weekly chance (with --shocks)",
+    )
+    parser.add_argument(
+        "--pressure",
+        action="store_true",
+        help="Survival pressure preset: overhead and funding milestones for A and C, and a "
+        "shrinking market (pressure-v1)",
+    )
+    parser.add_argument("--config", type=Path, help="JSON scenario; overrides scenario CLI flags")
+
+
+def world_fields(args) -> dict:
+    return {
+        "weeks": args.weeks,
+        "seed": args.seed,
+        "decision_interval": args.decision_interval,
+        "rule_pack": args.rule_pack,
+        "shocks": {"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
+        "market": {"usage_cost": args.usage_cost} if args.usage_cost else {},
+        "pressure": {"enabled": True} if args.pressure else {},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="AI 合规小镇后端")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -41,10 +85,7 @@ def main():
         default=None,
         help="启用 DeepSeek search/open 联网工具（产生真实费用；只支持 deepseek 供应商）",
     )
-    run.add_argument("--weeks", type=int, default=16)
-    run.add_argument("--seed", type=int, default=42)
-    run.add_argument("--decision-interval", type=int, default=4)
-    run.add_argument("--rule-pack", help="Obligation pack name, e.g. cross-border-v1")
+    world_options(run, weeks=16)
     run.add_argument(
         "--organization",
         action="append",
@@ -81,30 +122,36 @@ def main():
         help="Let companies privately hear noisy hints about the rule pack's disputed draws",
     )
     run.add_argument(
-        "--usage-cost",
-        type=float,
-        default=0.0,
-        help="Cost of serving one use (compute, moderation); 0 keeps zero marginal cost",
-    )
-    run.add_argument(
-        "--shocks",
-        action="store_true",
-        help="Draw external shocks from the shocks-v1 catalog (demand, costs, harm, staff, ...)",
-    )
-    run.add_argument(
-        "--shock-intensity",
-        type=float,
-        default=1.0,
-        help="Multiplies every shock's weekly chance (with --shocks)",
-    )
-    run.add_argument(
         "--max-calls",
         type=int,
         help="模型及联网 HTTP 请求总预算（含重试）；超额使运行无效",
     )
     run.add_argument("--max-model-tokens", type=int, help="Model token budget, likewise")
-    run.add_argument("--config", type=Path, help="JSON scenario; overrides scenario CLI flags")
     run.add_argument("--output", type=Path)
+    sweep = commands.add_parser(
+        "sweep",
+        help="Run rules or utility over a grid of scenario values and seeds, without models",
+    )
+    sweep.add_argument("--strategy", choices=["rules", "utility"], default="utility")
+    world_options(sweep, weeks=260)
+    sweep.add_argument("--seeds", type=int, default=10, help="Seeds per cell, from --seed on")
+    sweep.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="PATH=VALUE",
+        help="Change the base scenario, e.g. companies.2.cash=300; repeatable",
+    )
+    sweep.add_argument(
+        "--grid",
+        action="append",
+        default=[],
+        metavar="PATH=V1,V2,...",
+        help="Values to sweep, e.g. rule_pack.obligations.0.detection.own_volition_base="
+        "0.002,0.02; repeatable, every combination is a cell",
+    )
+    sweep.add_argument("--workers", type=int, help="Runs at once; default CPUs - 1, at most 8")
+    sweep.add_argument("--output", type=Path, required=True)
     validity = commands.add_parser("validity", help="Role validity checks (§7.9)")
     validity.add_argument("--driver", choices=["rules", "llm"], default="rules")
     validity.add_argument("--repeats", type=int, default=3)
@@ -139,6 +186,9 @@ def main():
     export.add_argument("run_id")
     export.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "sweep":
+        run_sweep(args)
+        return
     if args.command == "serve":
         import uvicorn
 
@@ -223,10 +273,7 @@ def main():
             if args.config
             else Scenario(
                 strategy=args.strategy,
-                weeks=args.weeks,
-                seed=args.seed,
-                decision_interval=args.decision_interval,
-                rule_pack=args.rule_pack,
+                **world_fields(args),
                 organizations=[
                     {
                         "company_id": company,
@@ -240,8 +287,6 @@ def main():
                 ],
                 role_budget={"max_calls": args.max_calls, "max_tokens": args.max_model_tokens},
                 forum={"enabled": True} if args.forum else {},
-                shocks={"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
-                market={"usage_cost": args.usage_cost} if args.usage_cost else {},
                 intel={"enabled": True} if args.intel else {},
                 guidance={"enabled": True} if args.guidance else {},
                 transfers={"enabled": True} if args.transfers else {},
@@ -276,6 +321,45 @@ def main():
         args.output.write_text(json.dumps(artifact, ensure_ascii=False, indent=2), encoding="utf-8")
     if args.command == "run" and failures:
         raise SystemExit("Simulation saved, but model failures occurred; inspect decision audit.")
+
+
+def run_sweep(args) -> None:
+    from .sweep import assign, default_workers, parse_assignment, sweep, table
+
+    if args.config:
+        data = json.loads(args.config.read_text(encoding="utf-8"))
+        data.setdefault("strategy", args.strategy)
+    else:
+        data = {"strategy": args.strategy, **world_fields(args)}
+    try:
+        data = Scenario.model_validate(data).model_dump(mode="json")
+        for text in args.set:
+            path, (value,) = parse_assignment(text, many=False)
+            assign(data, path, value)
+        base = Scenario.model_validate(data)
+        grid = dict(parse_assignment(text, many=True) for text in args.grid)
+    except ValueError as error:
+        raise SystemExit(f"sweep: {error}") from error
+    seeds = list(range(base.seed, base.seed + args.seeds))
+    workers = args.workers or default_workers()
+    cells = 1
+    for values in grid.values():
+        cells *= len(values)
+    print(f"{cells} cells × {len(seeds)} seeds, {workers} workers", flush=True)
+    step = max(1, cells * len(seeds) // 20)
+
+    def progress(done: int, total: int) -> None:
+        if done % step == 0 or done == total:
+            print(f"runs {done}/{total}", flush=True)
+
+    try:
+        report = sweep(base, grid, seeds, workers, progress)
+    except ValueError as error:
+        raise SystemExit(f"sweep: {error}") from error
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(table(report))
+    print("knife edge:", json.dumps(report["knife_edge"], ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -333,8 +333,10 @@ class UtilityConfig(Model):
     """Expected-utility baseline (§6.3). Every value is an initial assumption.
 
     The firm compares each practice and control against its current conduct:
-    ΔU = H × weekly benefit − λ × p̂ × P(breach) × expected sanction − one-off costs,
+    ΔU = H × weekly benefit − λ × p̂ × P(breach) × expected sanction − one-off costs
+         − Σ P(miss milestone) × what the milestone is worth,
     with λ = 1 + 2 × compliance_willingness and p̂ = detection estimate × (1 − 0.5 × risk_appetite).
+    The last term exists only under survival pressure.
     """
 
     horizon_weeks: int = Field(default=104, ge=1, le=520)
@@ -362,6 +364,11 @@ class UtilityConfig(Model):
     exposure_belief: float = Field(default=0.3, ge=0, le=1)
     # Share of a fine an appeal is expected to remove.
     appeal_belief: float = Field(default=0.15, ge=0, le=1)
+    # Survival pressure (utility-v3): the spread of one week's revenue around its projection,
+    # as a share of this week's revenue, and the weeks of revenue (gross margin with usage
+    # costs) a company wound up by its investors is believed to lose.
+    revenue_noise: float = Field(default=0.25, gt=0, le=5)
+    ruin_weeks: float = Field(default=52, ge=0, le=520)
 
     @field_validator("evasion_belief")
     @classmethod
@@ -713,6 +720,93 @@ class TransferConfig(Model):
     max_amount: float | None = Field(default=None, gt=0)
 
 
+class FundingMilestone(Model):
+    """An investor's or board's condition on one company: when week `week` has been
+    settled, revenue over its trailing `window_weeks` must reach `revenue_target`. Then
+    `amount` arrives as financing (cash, not revenue); a missed milestone pays nothing, and
+    with `on_miss` "exit" the investors wind the company up."""
+
+    label: str = Field(default="融资里程碑", min_length=1, max_length=40)
+    week: int = Field(ge=1, le=260)
+    window_weeks: int = Field(default=13, ge=1, le=52)
+    revenue_target: float = Field(ge=0)
+    amount: float = Field(default=0, ge=0)
+    on_miss: Literal["continue", "exit"] = "continue"
+
+
+class CompanyPressure(Model):
+    """One company's survival terms: extra weekly overhead (payroll of a team hired ahead
+    of revenue) and its funding milestones."""
+
+    company_id: str
+    weekly_overhead: float = Field(default=0, ge=0, le=1000)
+    milestones: list[FundingMilestone] = Field(default_factory=list)
+
+
+def default_pressure() -> list[CompanyPressure]:
+    """The preset when pressure is enabled with nothing else: the startup C burns cash and
+    needs two rounds, each lost round winding it up; the growth company A owes its board
+    rising targets, each met one releasing growth capital. Synthetic, calibrated so that
+    rule stand-ins miss about half of C's rounds (README)."""
+    return [
+        CompanyPressure(
+            company_id="A",
+            weekly_overhead=10,
+            milestones=[
+                FundingMilestone(
+                    label=f"董事会第{year}年增长目标",
+                    week=52 * year,
+                    revenue_target=target,
+                    amount=200,
+                )
+                for year, target in ((1, 360), (2, 390), (3, 410), (4, 420))
+            ],
+        ),
+        CompanyPressure(
+            company_id="C",
+            weekly_overhead=15,
+            milestones=[
+                FundingMilestone(
+                    label="种子轮", week=52, revenue_target=410, amount=500, on_miss="exit"
+                ),
+                FundingMilestone(
+                    label="A 轮", week=130, revenue_target=400, amount=900, on_miss="exit"
+                ),
+            ],
+        ),
+    ]
+
+
+DEFAULT_DEMAND_PATH = [(0, 300), (52, 300), (260, 250)]
+
+
+class PressureConfig(Model):
+    """Survival pressure (pressure-v1): weekly overhead and funding milestones per company,
+    and a path of industry demand. Enabled with neither companies nor a demand path, the
+    preset applies (`default_pressure`, `DEFAULT_DEMAND_PATH`). Off by default."""
+
+    enabled: bool = False
+    companies: list[CompanyPressure] = Field(default_factory=list)
+    # Industry demand as (week, users) points, linear in between and flat beyond the ends;
+    # empty keeps the scenario's constant `demand`.
+    demand_path: list[tuple[int, int]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def preset_and_order(self):
+        if self.enabled and not self.companies and not self.demand_path:
+            self.companies = default_pressure()
+            self.demand_path = list(DEFAULT_DEMAND_PATH)
+        weeks = [w for w, _ in self.demand_path]
+        if weeks != sorted(set(weeks)) or any(w < 0 for w in weeks):
+            raise ValueError("demand_path weeks must be distinct, non-negative and ascending")
+        if any(d < 1 for _, d in self.demand_path):
+            raise ValueError("demand_path users must be at least 1")
+        ids = [c.company_id for c in self.companies]
+        if len(set(ids)) != len(ids):
+            raise ValueError("pressure names a company twice")
+        return self
+
+
 class RoleBudget(Model):
     """Model calls a run may make, by roles and by the single company agent. A run that
     would exceed it stops and is marked invalid; it is never downgraded (§7.10)."""
@@ -756,6 +850,7 @@ class Scenario(Model):
     intel: IntelConfig = Field(default_factory=IntelConfig)
     guidance: GuidanceConfig = Field(default_factory=GuidanceConfig)
     transfers: TransferConfig = Field(default_factory=TransferConfig)
+    pressure: PressureConfig = Field(default_factory=PressureConfig)
 
     @field_validator("rule_pack", mode="before")
     @classmethod
@@ -792,6 +887,10 @@ class Scenario(Model):
 
             if self.rule_pack is None or not disputed(self.rule_pack):
                 raise ValueError("written guidance needs a rule pack with disputed draws")
+        if self.pressure.enabled and not {c.company_id for c in self.pressure.companies} <= {
+            c.id for c in self.companies
+        }:
+            raise ValueError("pressure names a company that is not configured")
         return self
 
     def organization(self, company_id: str) -> OrganizationConfig | None:
@@ -1382,6 +1481,36 @@ class UsageState(Model):
     paid: dict[str, float] = Field(default_factory=dict)
 
 
+class Milestone(Model):
+    """A funding milestone of the run and what became of it; `revenue` is the trailing
+    revenue it was judged on. A milestone of a company that left before it is lapsed."""
+
+    id: str
+    company_id: str
+    label: str
+    week: int
+    window_weeks: int
+    revenue_target: float
+    amount: float
+    on_miss: Literal["continue", "exit"]
+    status: Literal["pending", "met", "missed", "lapsed"] = "pending"
+    revenue: float | None = None
+
+
+class PressureState(Model):
+    """Survival pressure (pressure-v1): the terms the run started with, the milestones and
+    the financing each company received, which is cash but neither revenue nor spending.
+    Overhead is charged as spending."""
+
+    overhead: dict[str, float] = Field(default_factory=dict)
+    demand_path: list[tuple[int, int]] = Field(default_factory=list)
+    milestones: list[Milestone] = Field(default_factory=list)
+    raised: dict[str, float] = Field(default_factory=dict)
+    overhead_paid: dict[str, float] = Field(default_factory=dict)
+    # The last week whose market has been settled: the newest entry of `recent_revenue`.
+    settled_week: int = 0
+
+
 class RoleUsage(Model):
     """Protocol outputs and model calls of the run, the single company agent's included;
     the budget is checked against this."""
@@ -1447,6 +1576,8 @@ class World(Model):
     guidance: GuidanceState | None = None
     # Cash transfers between companies, only when the scenario enables them.
     transfers: TransferState | None = None
+    # Survival pressure (overhead, funding milestones, demand path), only when enabled.
+    pressure: PressureState | None = None
 
 
 class Event(Model):

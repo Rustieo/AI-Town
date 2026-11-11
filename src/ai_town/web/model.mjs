@@ -683,7 +683,7 @@ export function describeEvent(event, world, pack = null) {
       icon = "✧";
       break;
     case "company_exited":
-      text = `企业退出经营：${d.reason === "insolvent" ? "现金耗尽" : d.reason === "voluntary" ? "主动退出" : d.reason}`;
+      text = `企业退出经营：${EXIT_REASONS[d.reason] ?? d.reason}`;
       label = "退出";
       icon = "—";
       break;
@@ -796,6 +796,24 @@ export function describeEvent(event, world, pack = null) {
       label = "联合行动";
       icon = "✎";
       break;
+    case "milestone_met":
+      text = `${d.label}达成：近期营收 ${number(d.revenue)}（目标 ${number(d.revenue_target)}）${d.amount ? `，到账 ${number(d.amount)}` : ""}`;
+      category = "market";
+      label = "融资";
+      icon = "¥";
+      break;
+    case "milestone_missed":
+      text = `${d.label}未达成：近期营收 ${number(d.revenue)}（目标 ${number(d.revenue_target)}）${d.on_miss === "exit" ? "，投资方撤资" : ""}`;
+      category = "market";
+      label = "融资";
+      icon = "!";
+      break;
+    case "milestone_lapsed":
+      text = `${d.label}作废：企业已退出`;
+      category = "market";
+      label = "融资";
+      icon = "—";
+      break;
     case "cash_transferred":
       text = `向${world?.companies?.[d.payee]?.profile.name ?? d.payee}转账 ${number(d.amount)}：${d.reason}`;
       category = "external";
@@ -898,6 +916,11 @@ export function companyActivity(world, events, cid) {
   return { label: "日常运营 · 无新决策", tone: "muted" };
 }
 
+const EXIT_REASONS = {
+  insolvent: "现金耗尽",
+  voluntary: "主动退出",
+  funding_withdrawn: "未达融资里程碑，投资方撤资清算",
+};
 const REGULATOR_MESSAGES = {
   investigation_started: "启动调查",
   regulatory_decision: "监管决定",

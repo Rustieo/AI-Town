@@ -302,6 +302,26 @@ def transfer_metrics(world: World) -> dict:
     }
 
 
+def pressure_metrics(world: World) -> dict:
+    """Survival pressure (pressure-v1): milestones by outcome per company, the financing
+    raised, the overhead paid, and the companies their investors wound up."""
+    state = world.pressure
+    outcomes = {
+        cid: dict.fromkeys(("met", "missed", "lapsed", "pending"), 0)
+        for cid in sorted({m.company_id for m in state.milestones})
+    }
+    for m in state.milestones:
+        outcomes[m.company_id][m.status] += 1
+    return {
+        "milestones": outcomes,
+        "raised": {cid: round(v, 2) for cid, v in sorted(state.raised.items())},
+        "overhead_paid": {cid: round(v, 2) for cid, v in sorted(state.overhead_paid.items())},
+        "wound_up": sorted(
+            {m.company_id for m in state.milestones if m.status == "missed" and m.on_miss == "exit"}
+        ),
+    }
+
+
 def intel_metrics(world: World, events: list[dict] | None = None) -> dict:
     """Private hints (§11.12), from the evaluator's side: what each company heard, how much
     of it was true, which hints crossed to other companies at the forum, and whether the
@@ -639,6 +659,7 @@ def metrics(world: World) -> dict:
         **({"intel": intel_metrics(world)} if world.intel is not None else {}),
         **({"guidance": guidance_metrics(world)} if world.guidance is not None else {}),
         **({"transfers": transfer_metrics(world)} if world.transfers is not None else {}),
+        **({"pressure": pressure_metrics(world)} if world.pressure is not None else {}),
         **(
             {"usage_costs": round(sum(world.usage.paid.values()), 2)}
             if world.usage is not None

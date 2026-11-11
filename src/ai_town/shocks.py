@@ -264,8 +264,11 @@ class ShockOperations:
     def shock_addition(self, target: str, company_id: str | None = None) -> float:
         return sum(s.values[target] for s in self.active_shocks(target, company_id))
 
-    def shocked_demand(self) -> int:
-        return max(1, round(self.scenario.demand * self.shock_factor("demand")))
+    def shocked_demand(self, base: int | None = None) -> int:
+        """This week's demand under the active demand shocks; `base` defaults to the
+        scenario's constant demand (a demand path supplies its own)."""
+        base = self.scenario.demand if base is None else base
+        return max(1, round(base * self.shock_factor("demand")))
 
     def charge_external(self, company_id: str) -> None:
         """This week's external costs, kept apart from the company's own spending."""

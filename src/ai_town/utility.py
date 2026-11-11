@@ -30,7 +30,9 @@ def weekly_penalty(order_rules: dict, turnover: float) -> float:
 class UtilityAgent(RuleAgent):
     provider = "utility"
     # v2: with usage costs, lost or gained users are valued at their gross margin (§11.11).
-    policy_version = "utility-v2"
+    # v3: under survival pressure, the chance of missing a funding milestone (pressure-v1);
+    # without it every choice is v2's.
+    policy_version = "utility-v3"
 
     def __init__(self, config: UtilityConfig | None = None, seed: int = 0):
         self.config = config or UtilityConfig()
@@ -102,6 +104,47 @@ class UtilityAgent(RuleAgent):
         share = self.margin_share(observation)
         return cost if share is None else cost * share
 
+    def funding_risk(self, observation: dict, gain: float, delay: int) -> tuple[float, list]:
+        """Expected loss from the pending milestones within the horizon if the line's weekly
+        revenue changes by `gain` once the candidate takes effect, `delay` weeks from now.
+
+        Each window's revenue is projected from this week's revenue, along the published
+        industry trend; P(miss) is normal around the projection, with a spread of
+        `revenue_noise` × this week's revenue per remaining week. A met milestone is worth
+        its amount, one that winds the company up also `ruin_weeks` of revenue."""
+        company = observation["company"]
+        financing = company.get("financing")
+        if not financing:
+            return 0.0, []
+        c = self.config
+        week = observation["week"]
+        weekly = company.get("weekly_revenue", 0)
+        demand = company.get("industry_demand")
+        trend = (
+            (demand["this_week"] / demand["year_ago"]) ** (1 / 52)
+            if demand and demand["year_ago"]
+            else 1.0
+        )
+        share = self.margin_share(observation)
+        ruin = c.ruin_weeks * weekly * (1 if share is None else share)
+        total, details = 0.0, []
+        for m in financing["milestones"]:
+            if m["status"] != "pending" or not 0 <= m["weeks_left"] < c.horizon_weeks:
+                continue
+            first = max(week, m["week"] - m["window_weeks"] + 1)
+            projected = m["revenue_so_far"] + sum(
+                weekly * trend ** (t - week + 1) + (gain if t - week >= delay else 0)
+                for t in range(first, m["week"] + 1)
+            )
+            spread = c.revenue_noise * max(weekly, 1) * math.sqrt(m["week"] - first + 1)
+            miss = 0.5 * (1 + math.erf((m["revenue_target"] - projected) / spread / math.sqrt(2)))
+            stake = m["amount"] + (ruin if m["on_miss"] == "exit" else 0)
+            total += miss * stake
+            details.append(
+                {"label": m["label"], "projected": round(projected, 1), "miss": round(miss, 4)}
+            )
+        return total, details
+
     # Practices and controls ---------------------------------------------------------
 
     def breach_belief(self, obligation: dict, practices: dict, controls: dict) -> float:
@@ -163,6 +206,7 @@ class UtilityAgent(RuleAgent):
         line_revenue = observation["company"].get("weekly_revenue", 0) / max(
             1, len({line_of(p) for p in operating})
         )
+        raw_line_revenue = line_revenue
         # Users won or lost are worth their gross margin once each use has a cost.
         share = self.margin_share(observation)
         if share is not None:
@@ -245,13 +289,23 @@ class UtilityAgent(RuleAgent):
                 "expected_sanction": round(expected, 2),
                 **({"order_penalty": round(penalty, 2)} if ordered else {}),
             }
+        # Revenue, not savings, counts toward a milestone: only the quality the practice
+        # adds moves it.
+        gain = (
+            raw_line_revenue
+            * c.quality_elasticity
+            * (self.quality(book, candidate["practices"]) - self.quality(book, current))
+            / base_quality
+        )
+        funding, milestones = self.funding_risk(observation, gain, delay)
         return {
-            "utility": benefit - weight * sanction - one_off,
+            "utility": benefit - weight * sanction - one_off - funding,
             "benefit": benefit,
             "sanction": sanction,
             "one_off": one_off,
             "delay": delay,
             "obligations": details,
+            **({"funding_risk": funding, "milestones": milestones} if milestones else {}),
         }
 
     @staticmethod
@@ -348,12 +402,21 @@ class UtilityAgent(RuleAgent):
             "gain": round(gain, 2),
             **{k: round(result[k], 2) for k in ("benefit", "sanction", "one_off")},
             "obligations": result["obligations"],
+            **(
+                {
+                    "funding_risk": round(result["funding_risk"], 2),
+                    "milestones": result["milestones"],
+                }
+                if "milestones" in result
+                else {}
+            ),
         }
+        funding = f"，里程碑损失期望{result['funding_risk']:.0f}" if "milestones" in result else ""
         return {
             **action,
             "reason": f"期望效用：产品线{line}改为{label}，ΔU={gain:+.0f}"
             f"（{self.config.horizon_weeks}周收益{result['benefit']:.0f}，"
-            f"制裁期望{result['sanction']:.0f}，一次性成本{result['one_off']:.0f}）；{cited}",
+            f"制裁期望{result['sanction']:.0f}，一次性成本{result['one_off']:.0f}{funding}）；{cited}",
         }
 
     @staticmethod

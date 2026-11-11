@@ -895,3 +895,17 @@ test("joint actions: invitations, joins, joint filings and transfers are describ
   );
   assert.match(ev("C", "cash_transferred", { payee: "A", amount: 10, reason: "按约分摊" }).text, /向公司A转账 10：按约分摊/);
 });
+
+test("survival pressure: milestones and a winding-up are described", () => {
+  const w = { week: 52, companies: { C: { profile: { name: "公司C" } } } };
+  const ev = (kind, data) => describeEvent({ week: 52, actor: "C", kind, data }, w);
+  const met = ev("milestone_met", { label: "种子轮", revenue: 451, revenue_target: 440, amount: 500 });
+  assert.match(met.text, /种子轮达成：近期营收 451（目标 440），到账 500/);
+  assert.equal(met.label, "融资");
+  assert.match(
+    ev("milestone_missed", { label: "A 轮", revenue: 400, revenue_target: 480, on_miss: "exit" }).text,
+    /A 轮未达成.*投资方撤资/,
+  );
+  assert.match(ev("company_exited", { reason: "funding_withdrawn" }).text, /投资方撤资清算/);
+  assert.match(ev("company_exited", { reason: "insolvent" }).text, /现金耗尽/);
+});

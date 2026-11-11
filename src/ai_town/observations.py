@@ -4,6 +4,7 @@ from .guidance import visible_guidance
 from .intel import visible_intel
 from .memory import retrieve
 from .models import Company, RulePack, World
+from .pressure import visible_demand, visible_pressure
 from .regulator import SEVERITY_BANDS, annual_turnover
 from .shocks import visible_shocks
 from .transfers import visible_transfers
@@ -397,6 +398,11 @@ def company_observation(
     if world.transfers is not None:
         # What the company paid other companies and received from them (§11.16).
         observation["cash_transfers"] = visible_transfers(world, company_id)
+    if world.pressure is not None:
+        # The company's own survival terms, and the published industry demand (pressure-v1).
+        observation["company"]["financing"] = visible_pressure(world, company_id)
+        if (demand := visible_demand(world)) is not None:
+            observation["company"]["industry_demand"] = demand
     if pack is not None:
         observation["rulebook"] = rulebook(pack)
         observation["company"]["practice_savings"] = company.practice_savings

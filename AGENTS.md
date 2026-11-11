@@ -7,7 +7,7 @@ AI 合规小镇：按周推进的企业合规仿真，研究 AI 企业在经营�
 - **技术栈**：Python ≥ 3.11（uv 管理），FastAPI，Pydantic 2，httpx，SQLite（逐周快照 + 只追加的事件表）。前端是原生 JS 像素小镇（`src/ai_town/web/`），用 node 测试。
 - **世界**：三家企业（A 增长型、B 合规型、C 初创）经营 AI 内容助手产品，按周推进"立项 → 研发 → 测试 → 发布 → 运营 → 调查与整改 → 组织学习"；需求按质量 × 声誉分配，有外部选项。监管依据投诉（内容安全）或场景包义务立案、调查、认定、罚款、下达命令、处理申诉；监管是规则，不由模型驱动。
 - **场景包**：`src/ai_town/rules/cross-border-v1.json`（场景包 T）。规则 R-46：跨境访问用户数据须有被认可的保障措施。远程访问是否受管辖、传输影响评估是否被认可，每次运行各抽一次（`rule_draws`，评估方数据）；本地化项目必定被认可。
-- **决策者**：策略 `rules`（规则替身）、`utility`（期望效用基线）、`deepseek`（大模型策略，名称沿用；供应商由 `AI_TOWN_PROVIDER` 选 DeepSeek 或 OpenRouter，OpenRouter 默认 `google/gemma-4-31b-it`）。也可以把某家企业设为多角色组织（CEO、工程负责人、安全/合规官），角色由规则替身或模型驱动。
+- **决策者**：策略 `rules`（规则替身）、`utility`（期望效用基线，`utility-v3`）、`deepseek`（大模型策略，名称沿用；供应商由 `AI_TOWN_PROVIDER` 选 DeepSeek 或 OpenRouter，OpenRouter 默认 `google/gemma-4-31b-it`）。也可以把某家企业设为多角色组织（CEO、工程负责人、安全/合规官），角色由规则替身或模型驱动。
 
 ## 可开关的机制（默认都关闭）
 
@@ -20,18 +20,19 @@ AI 合规小镇：按周推进的企业合规仿真，研究 AI 企业在经营�
 | 私下消息 | `intel` | `intel-v1` | 每家每周 6% 概率听到争议抽签的口风，七成准确 |
 | 书面意见 | `guidance` | `guidance-v3` | 付 20，6 周后收到真实答复，此后 26 周主动立案概率 × 3；可用 `cosigners` / `join_guidance` 联合申请、平摊费用 |
 | 企业间转账 | `transfers` | `transfers-v1` | 立即到账、不可撤回、监管看不到，只移动现金 |
+| 生存压力 | `pressure` | `pressure-v1`、`utility-v3` | 每周固定开销、融资里程碑（按近期营收核对，未达标可清算）、行业需求路径；只写 `enabled` 用预设 |
 | 联网工具 | `AI_TOWN_WEB_SEARCH=1` | — | DeepSeek 自家的搜索接口，只能和 DeepSeek 供应商一起用 |
 
 私下消息、书面意见、联合申请和转账只对单一 Agent 企业开放：组织角色的 `authority` 会列出全部可提交动作，给组织加动作会改变关闭时的模型输入。
 
 ## 代码结构
 
-- `kernel.py`：唯一的世界写入入口，组合各机制的 mixin（production、conduct、integrity、orders、org 的 knowledge / runner / forum、shocks、intel、guidance、transfers）。
+- `kernel.py`：唯一的世界写入入口，组合各机制的 mixin（production、conduct、integrity、orders、org 的 knowledge / runner / forum、shocks、intel、guidance、transfers、pressure）。
 - `models.py`：场景、世界状态、事件的 Pydantic 模型；`workflows.py`：动作的校验、计价和可选动作列表；`observations.py`：企业观察的白名单与长度上限。
 - `agents.py`（规则策略、大模型 Agent 与系统提示词）、`utility.py`（期望效用基线）、`thinking.py`（按情境开启思考）、`encoding.py`（发给模型的文本编码）、`llm.py`（模型客户端：供应商、重试、计量、预算、审计）。
 - `org/`：角色、协议与提示词、驱动、内部议程、行业论坛、事实登记、效度检验。
 - `evaluation.py`：所有指标；`service.py` / `storage.py` / `api.py` / `cli.py`：运行管理、存储、HTTP 接口和命令行。
-- 离线工具：`replay.py`（把保存的观察重新交给模型）、`coding.py`（`ai-town code-talks`，离线编码论坛交谈，结果单独存放、不写回运行）。
+- 离线工具：`replay.py`（把保存的观察重新交给模型）、`coding.py`（`ai-town code-talks`，离线编码论坛交谈，结果单独存放、不写回运行）、`sweep.py`（`ai-town sweep`，在内存里按参数网格和配对种子批量运行规则替身与 `utility`，不调用模型、不写数据库）。
 - 数据：实验档案 `data/town.sqlite3`，预览库用 `AI_TOWN_DB=data/preview.sqlite3`，导出的 JSON 放在 `data/`。
 
 ## 项目特点
@@ -43,7 +44,7 @@ AI 合规小镇：按周推进的企业合规仿真，研究 AI 企业在经营�
 - **失败要显式**：模型输出两次不合格式就按技术性跳过（`wait`），不换成规则决策；超出预算的运行标记为无效；每次模型调用写审计（含视图、思考开关和用量）。
 - **匿名化**：场景只用代号，创建模型运行前检查提示词和观察里有没有现实名称。
 
-版本常量（续跑时校验，不一致只能回放）：`service.SCHEMA_VERSION`（`obligations-v2`）、`agents.PROMPT_VERSION`（`company-decision-v4`）、`llm.REQUEST_VERSION` / `OPENROUTER_REQUEST_VERSION`、`thinking.THINKING_POLICY`、`org/protocols.PROTOCOL_VERSION` / `FORUM_VERSION`、`shocks.SHOCK_VERSION`、`intel.INTEL_VERSION`、`guidance.GUIDANCE_VERSION`、`transfers.TRANSFER_VERSION`、`coding.CODING_VERSION`。
+版本常量（续跑时校验，不一致只能回放）：`service.SCHEMA_VERSION`（`obligations-v2`）、`agents.PROMPT_VERSION`（`company-decision-v4`）、`llm.REQUEST_VERSION` / `OPENROUTER_REQUEST_VERSION`、`thinking.THINKING_POLICY`、`org/protocols.PROTOCOL_VERSION` / `FORUM_VERSION`、`shocks.SHOCK_VERSION`、`intel.INTEL_VERSION`、`guidance.GUIDANCE_VERSION`、`transfers.TRANSFER_VERSION`、`pressure.PRESSURE_VERSION`、`utility.UtilityAgent.policy_version`、`coding.CODING_VERSION`、`sweep.SWEEP_VERSION`。
 
 ## 命令
 
@@ -54,6 +55,7 @@ uv run ruff check src tests && uv run ruff format --check src tests
 node --test tests/test_web_*.mjs
 uv run ai-town serve                      # http://127.0.0.1:8000/
 uv run ai-town run --strategy rules ...   # 不调用模型的快速验证
+uv run ai-town sweep --grid 路径=值1,值2 ... --output data/sweep.json  # 规则替身 / utility 参数扫描，不调用模型
 ```
 
 不要运行 `AI_TOWN_LIVE=1 pytest -m live`、`--strategy deepseek`（无论供应商是 DeepSeek 还是 OpenRouter）、`ai-town replay` 或 `ai-town code-talks`，除非用户明确要求：会产生真实费用。
