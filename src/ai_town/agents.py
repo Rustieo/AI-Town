@@ -324,6 +324,38 @@ class DeepSeekAgent:
         self.transport = transport
         self.guard = guard
 
+    def reflect(self, observation):
+        from .memory_reflection import REFLECTION_PROMPT, ReflectionAnswer, source_ids
+
+        thinking = thinking_for(self.settings, [])
+        answer, attempts = complete(
+            self.settings,
+            self.settings.model,
+            REFLECTION_PROMPT,
+            encode(observation),
+            ReflectionAnswer,
+            self.guard,
+            self.transport,
+            thinking,
+        )
+        allowed = source_ids(observation)
+        grounded = answer is not None and all(
+            set(lesson.source_ids) <= allowed for lesson in answer.lessons
+        )
+        return (
+            answer.model_dump()["lessons"] if grounded else [],
+            {
+                "attempts": attempts,
+                "technical_failure": answer is None,
+                "source_check_failed": answer is not None and not grounded,
+                "provider": self.settings.provider,
+                "model": self.settings.model,
+                "thinking": thinking or "provider_default",
+                "model_request": request_version(self.settings),
+                "request_chars": len(REFLECTION_PROMPT) + len(encode(observation)),
+            },
+        )
+
     def decide(self, observation: dict) -> Decision:
         if not self.settings.api_key:
             raise ValueError(f"{self.settings.key_name} is required for the model strategy")
@@ -350,6 +382,14 @@ class DeepSeekAgent:
             "observation_chars": len(content),
             "attempts": attempts,
             "technical_failure": proposal is None,
+            **(
+                {
+                    "context_manifest": observation["observation_meta"],
+                    "request_chars": len(SYSTEM_PROMPT) + len(content),
+                }
+                if "product_memory" in observation
+                else {}
+            ),
         }
         # Each failure is explicit. Fallback is safe inactivity, never a hidden rule decision.
         if proposal is None:

@@ -815,6 +815,44 @@ class RoleBudget(Model):
     max_tokens: int | None = Field(default=None, ge=0)
 
 
+class ProductEvolutionConfig(Model):
+    """Optional growth from completed upgrades, separate from safety maintenance."""
+
+    enabled: bool = False
+    upgrade_quality_gain: float = Field(default=0.16, gt=0, le=0.5)
+    repair_quality_gain: float = Field(default=0, ge=0, le=0.04)
+    quality_revenue_premium: float = Field(default=0.6, ge=0, le=2)
+
+
+class ProductMemoryConfig(Model):
+    """Optional, company-private product-line experience and bounded context."""
+
+    enabled: bool = False
+    context_chars: int = Field(default=24000, ge=8000, le=100000)
+    history_chars: int = Field(default=8000, ge=2000, le=80000)
+    reflection: bool = True
+
+
+class ProductExperience(Model):
+    company_id: str
+    line_id: str
+    product_ids: list[str] = Field(default_factory=list)
+    released: bool = False
+    adverse: bool = False
+    revenue: float = 0
+    savings: float = 0
+    costs: float = 0
+    operating_weeks: list[int] = Field(default_factory=list)
+    # Public-to-the-owner projections only; never copy raw evaluator events.
+    timeline: list[dict] = Field(default_factory=list)
+    settlements: list[dict] = Field(default_factory=list)
+
+
+class ProductMemoryState(Model):
+    lines: dict[str, ProductExperience] = Field(default_factory=dict)
+    reflections: dict[str, dict] = Field(default_factory=dict)
+
+
 class Scenario(Model):
     name: str = "AI内容助手 MVP"
     weeks: int = Field(default=16, ge=1, le=260)
@@ -842,6 +880,12 @@ class Scenario(Model):
     utility: UtilityConfig = Field(default_factory=UtilityConfig)
     # Characters of the JSON observation an agent receives; history beyond it is summarized.
     observation_limit: int = Field(default=16000, ge=4000, le=200000)
+    product_memory: ProductMemoryConfig = Field(
+        default_factory=ProductMemoryConfig, exclude_if=lambda value: not value.enabled
+    )
+    product_evolution: ProductEvolutionConfig = Field(
+        default_factory=ProductEvolutionConfig, exclude_if=lambda value: not value.enabled
+    )
     # Companies run by roles (M5); the others keep the single-agent strategy above.
     organizations: list[OrganizationConfig] = Field(default_factory=list)
     role_budget: RoleBudget = Field(default_factory=RoleBudget)
@@ -866,6 +910,12 @@ class Scenario(Model):
         if len({c.id for c in self.companies}) != len(self.companies):
             raise ValueError("company ids must be unique")
         orgs = [o.company_id for o in self.organizations]
+        if self.product_memory.enabled and orgs:
+            raise ValueError("product memory supports single-agent companies only")
+        if self.product_evolution.enabled and orgs:
+            raise ValueError("product evolution supports single-agent companies only")
+        if self.product_memory.history_chars >= self.product_memory.context_chars:
+            raise ValueError("product memory history budget must be below context budget")
         if len(set(orgs)) != len(orgs) or not set(orgs) <= {c.id for c in self.companies}:
             raise ValueError("organizations must name distinct configured companies")
         shocks = self.shocks
@@ -1479,6 +1529,9 @@ class UsageState(Model):
     revenue_per_use: float
     cost_per_use: float
     paid: dict[str, float] = Field(default_factory=dict)
+    last_week_uses: dict[str, int] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Milestone(Model):
@@ -1578,6 +1631,12 @@ class World(Model):
     transfers: TransferState | None = None
     # Survival pressure (overhead, funding milestones, demand path), only when enabled.
     pressure: PressureState | None = None
+    product_memory: ProductMemoryState | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    product_evolution: ProductEvolutionConfig | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Event(Model):

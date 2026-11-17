@@ -56,6 +56,7 @@ def world_options(parser, weeks: int) -> None:
         "shrinking market (pressure-v1)",
     )
     parser.add_argument("--config", type=Path, help="JSON scenario; overrides scenario CLI flags")
+    parser.add_argument("--product-evolution", action="store_true", help="启用有质量收益的产品升级")
 
 
 def world_fields(args) -> dict:
@@ -67,6 +68,7 @@ def world_fields(args) -> dict:
         "shocks": {"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
         "market": {"usage_cost": args.usage_cost} if args.usage_cost else {},
         "pressure": {"enabled": True} if args.pressure else {},
+        "product_evolution": {"enabled": True} if args.product_evolution else {},
     }
 
 
@@ -127,6 +129,7 @@ def main():
         help="模型及联网 HTTP 请求总预算（含重试）；超额使运行无效",
     )
     run.add_argument("--max-model-tokens", type=int, help="Model token budget, likewise")
+    run.add_argument("--product-memory", action="store_true", help="启用产品线经历与收益两端记忆")
     run.add_argument("--output", type=Path)
     sweep = commands.add_parser(
         "sweep",
@@ -290,6 +293,7 @@ def main():
                 intel={"enabled": True} if args.intel else {},
                 guidance={"enabled": True} if args.guidance else {},
                 transfers={"enabled": True} if args.transfers else {},
+                product_memory={"enabled": args.product_memory},
             )
         )
         run_id = service.create(scenario)["id"]

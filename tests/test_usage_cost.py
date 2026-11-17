@@ -89,6 +89,19 @@ def test_the_price_per_use_sets_revenue():
     assert event["data"]["revenue"] == pytest.approx(0.5 * event["data"]["uses"])
 
 
+def test_quality_premium_keeps_usage_costs_and_visible_unit_accounts_correct():
+    kernel = Kernel(scenario(product_evolution={"enabled": True}, market={"usage_cost": 0.12}))
+    pid = released(kernel, "A")
+    kernel.world.products[pid].quality = 1
+    events = advance(kernel, 1)
+    event = next(e for e in settled(events) if e["actor"] == "A")["data"]
+    assert event["revenue"] == pytest.approx(event["uses"] * 0.52)
+    assert event["usage_cost"] == pytest.approx(event["uses"] * 0.12)
+    unit = company_observation(kernel.world, "A")["company"]["unit_economics"]
+    assert unit["revenue_per_use"] == pytest.approx(0.52)
+    assert unit["weekly_usage_cost"] == pytest.approx(event["usage_cost"], abs=0.01)
+
+
 def test_the_firm_sees_its_unit_economics_and_only_the_ceo_reads_them():
     kernel = Kernel(
         scenario(organizations=[OrganizationConfig(company_id="A")], market={"usage_cost": 0.12})

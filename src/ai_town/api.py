@@ -12,6 +12,7 @@ from .evaluation import metrics
 from .kernel import Kernel
 from .models import ROLE_ORDER, Model, Scenario
 from .observations import company_observation
+from .product_memory import assemble
 from .service import TownService
 from .settings import Settings
 from .storage import ConflictError
@@ -95,14 +96,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/runs/{run_id}/companies/{company_id}/observation")
     def observation(run_id: str, company_id: str):
         scenario = Scenario.model_validate(service.store.get(run_id)["config"])
-        return company_observation(
-            service.store.snapshot(run_id),
+        world = service.store.snapshot(run_id)
+        result = company_observation(
+            world,
             company_id,
             scenario.learning_enabled,
             scenario.rule_pack,
-            scenario.observation_limit,
+            None if scenario.product_memory.enabled else scenario.observation_limit,
             scenario.utility.horizon_weeks,
         )
+        if scenario.product_memory.enabled:
+            return assemble(world, company_id, result, scenario.product_memory)
+        return result
 
     @app.get("/runs/{run_id}/companies/{company_id}/roles/{role_id}/observation")
     def role_observation(run_id: str, company_id: str, role_id: str):

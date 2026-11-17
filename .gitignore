@@ -11,6 +11,6 @@ data/
 dist/
 .DS_Store
 .claude/launch.json
-
+docs/
 # Local experiment data
 /docs/**/*.json

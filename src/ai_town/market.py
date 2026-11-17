@@ -9,6 +9,20 @@ from .workflows import product_line
 OUTSIDE_OPTION = "~outside"
 
 
+def unit_revenue(product, scenario: Scenario) -> float:
+    """Higher-value tasks monetize native product quality, not regulatory status or memory.
+
+    The synthetic premium is capped by quality <= 1: default maximum +30%. At the first
+    +0.16 upgrade, all three symmetric firms recover 120 each in about 26 operating weeks,
+    rather than 100 weeks of merely reallocating a fixed revenue pool. This is an assumed
+    value-per-task schedule, not a price-choice model or empirically estimated demand curve.
+    """
+    premium = 0
+    if scenario.product_evolution.enabled:
+        premium = scenario.product_evolution.quality_revenue_premium * max(0, product.quality - 0.5)
+    return scenario.market.revenue_per_use * (1 + premium)
+
+
 def demand_shares(world: World, scenario: Scenario, demand: int | None = None) -> dict[str, int]:
     """Users of each operating product this week; `demand` overrides the scenario's total
     (an external shock)."""

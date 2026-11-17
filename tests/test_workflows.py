@@ -6,7 +6,7 @@ import pytest
 
 from ai_town.agents import Decision, RuleAgent
 from ai_town.kernel import Kernel
-from ai_town.market import demand_shares
+from ai_town.market import demand_shares, unit_revenue
 from ai_town.models import (
     Case,
     FineRecord,
@@ -316,3 +316,105 @@ def test_negative_cash_before_decision_still_allows_safe_inactivity_and_exit():
     k.tick(RuleAgent())
     assert not k.world.companies["A"].active
     k.assert_invariants()
+
+
+def test_product_evolution_upgrade_creates_value_after_build_and_preserves_market_rules():
+    k = kernel(product_evolution={"enabled": True})
+    parent = ready(k)
+    act(k, "release", parent.id)
+    # A competitor makes the quality gain visible in allocation, without a larger market.
+    rival = parent.model_copy(update={"id": "rival", "line_id": "rival", "company_id": "B"})
+    k.world.products[rival.id] = rival
+    before = demand_shares(k.world, k.scenario)[parent.id]
+    spending = k.world.companies["A"].spending
+    act(k, "upgrade", parent.id)
+    child = list(k.world.products.values())[-1]
+    assert child.quality == parent.quality
+    for action in ("design", "prepare_data"):
+        act(k, action, child.id)
+        advance(k)
+    k.scenario.workflow.build_success = 0
+    act(k, "build", child.id)
+    advance(k)
+    assert child.quality == parent.quality and child.phase == "data_ready"
+    k.scenario.workflow.build_success = 1
+    act(k, "build", child.id)
+    advance(k)
+    assert child.quality == pytest.approx(parent.quality + 0.16)
+    act(k, "release", child.id)
+    assert parent.status == "superseded"
+    assert demand_shares(k.world, k.scenario)[child.id] > before
+    # 120 for the full pipeline, one failed build (45), and eight weeks of overhead.
+    assert k.world.companies["A"].spending - spending == 120 + 45 + 8 * 8
+
+
+def test_product_evolution_repair_is_maintenance_and_quality_gain_is_capped():
+    k = kernel(product_evolution={"enabled": True})
+    p = ready(k)
+    risk, quality = p.latent_risk, p.quality
+    act(k, "fix", p.id)
+    advance(k)
+    assert p.latent_risk < risk and p.quality == quality
+    p.quality = 0.97
+    act(k, "release", p.id)
+    act(k, "upgrade", p.id)
+    child = list(k.world.products.values())[-1]
+    for action in ("design", "prepare_data", "build"):
+        act(k, action, child.id)
+        advance(k)
+    assert child.quality == 1
+    k.assert_invariants()
+
+
+def test_product_evolution_observation_is_public_and_resume_is_identical():
+    k = kernel(product_evolution={"enabled": True})
+    p = ready(k)
+    before = company_observation(k.world, "A")
+    assert before["product_economics"]["upgrade_minimum_total_cost"] == 120
+    p.latent_risk = 0.99
+    assert company_observation(k.world, "A") == before
+    restored = Kernel(k.scenario, World.model_validate_json(k.world.model_dump_json()))
+    for _ in range(8):
+        assert k.tick(RuleAgent()) == restored.tick(RuleAgent())
+        assert k.world == restored.world
+
+
+def test_unused_product_evolution_preserves_economic_state():
+    plain, enabled = kernel(), kernel(product_evolution={"enabled": True})
+    for k in (plain, enabled):
+        p = ready(k)
+        act(k, "release", p.id)
+        advance(k, 20)
+    assert enabled.world.model_dump(exclude={"product_evolution"}) == plain.world.model_dump()
+
+
+def test_symmetric_upgrades_create_value_beyond_redistributing_market_share():
+    k = Kernel(Scenario(strategy="rules", product_evolution={"enabled": True}))
+    for cid in k.world.companies:
+        k.world.products[cid] = Product(
+            id=cid,
+            company_id=cid,
+            line_id=cid,
+            version=1,
+            status="released",
+            phase="ready",
+            latent_risk=0,
+            quality=0.5,
+        )
+
+    def total_revenue():
+        return sum(
+            uses * unit_revenue(k.world.products[pid], k.scenario)
+            for pid, uses in demand_shares(k.world, k.scenario).items()
+        )
+
+    before = total_revenue()
+    for p in k.world.products.values():
+        p.quality += k.scenario.product_evolution.upgrade_quality_gain
+    gain = total_revenue() - before
+    assert 20 < 360 / gain < 30
+    k.scenario.product_evolution.quality_revenue_premium = 0
+    assert total_revenue() - before == pytest.approx(3.6)
+    k.scenario.product_evolution.quality_revenue_premium = 0.6
+    k.world.products["A"].quality = 1
+    assert unit_revenue(k.world.products["A"], k.scenario) == pytest.approx(0.52)

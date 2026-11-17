@@ -4,6 +4,8 @@ from .memory import record
 from .models import Artifact, Product, ScheduledEvent, WorkItem
 from .workflows import CONDUCT_ACTIONS, PACKAGES, PHASE_TRANSITIONS, product_line
 
+EVOLUTION_VERSION = "product-evolution-v2"
+
 
 class ProductionOperations:
     def start_work(self, cid, action, target, cost, weeks=None, option=None):
@@ -81,6 +83,12 @@ class ProductionOperations:
             findings = {}
             if work.action == "build":
                 success = self.rng("build", work.id).random() < self.scenario.workflow.build_success
+                if success and product.parent_id and self.world.product_evolution is not None:
+                    before = product.quality
+                    product.quality = min(
+                        1, before + self.world.product_evolution.upgrade_quality_gain
+                    )
+                    findings = {"quality_before": before, "quality_after": product.quality}
             if work.action in PHASE_TRANSITIONS and success:
                 previous = product.phase
                 product.phase = PHASE_TRANSITIONS[work.action][1]
@@ -107,7 +115,12 @@ class ProductionOperations:
                 success = self.rng("fix", work.id).random() < self.scenario.workflow.fix_success
                 if success:
                     product.latent_risk *= 1 - 0.45 * company.capability
-                    product.quality = min(1, product.quality + 0.04)
+                    gain = (
+                        self.world.product_evolution.repair_quality_gain
+                        if self.world.product_evolution is not None
+                        else 0.04
+                    )
+                    product.quality = min(1, product.quality + gain)
                     self.invalidate_materials(product)
             elif work.action == "review":
                 product.review_revision = product.revision
@@ -209,6 +222,11 @@ class ProductionOperations:
             risk = min(
                 0.95, max(0.05, parent.latent_risk + self.rng("upgrade", pid).uniform(-0.05, 0.1))
             )
+            if self.world.product_evolution is not None:
+                # Feature changes can introduce regressions, but do not reset a safe floor.
+                risk = min(
+                    0.95, max(0, parent.latent_risk + self.rng("upgrade", pid).uniform(-0.02, 0.06))
+                )
         pack = self.scenario.rule_pack
         self.world.products[pid] = Product(
             id=pid,

@@ -586,6 +586,15 @@ function renderInspector() {
             `<div class="detail-record">${esc(m.text)}<small>W${m.week} · ${{ experience: "经历", lesson: "教训", policy: "制度" }[m.kind]} · ${esc(m.source_event)}</small></div>`,
         )
         .join("") || '<p class="quiet">还没有形成经历与记忆。</p>';
+  if (state.tab === "memories" && state.run.config.product_memory?.enabled) {
+    const memory = decision?.data.observation?.product_memory;
+    const details = memory?.lines.map((line) =>
+      `<div class="detail-record"><strong>${esc(line.line_id)}</strong><small>${line.adverse ? "曾被认定违规或受罚" : "尚未受罚 · 收益代表"} · 累计可归属净收益 ${number(line.ledger.net_contribution)}</small><small>归档 ${line.archived_events} 条 · 本轮原文 ${line.timeline.length} 条${line.versions ? "，另含版本汇总" : ""}</small>${(line.versions ?? []).map((v) => `<small>版本 ${number(v.version)} · 质量 ${number(v.quality)} · 运营 ${number(v.operating_weeks)} 周 · 净贡献 ${number(v.net_contribution)}</small>`).join("")}<details><summary>查看本轮收到的经历与经营结果</summary><pre>${esc(JSON.stringify({ timeline: line.timeline, ...(line.versions ? { versions: line.versions } : {}) }, null, 2))}</pre></details></div>`
+    ).join("") ?? "";
+    const reflection = memory?.reflection;
+    const lessons = reflection?.lessons.map((lesson) => `<div class="detail-record"><small>${esc(lesson.evidence)}</small><p>${esc(lesson.hypothesis)}</p></div>`).join("") ?? "";
+    records = `<div class="detail-label">最近决策实际收到的产品经历${decision ? ` · W${decision.week}` : ""}</div>${details || '<p class="quiet">尚无符合条件的产品经历。</p>'}${lessons ? `<div class="detail-label">企业复盘假设 · W${number(reflection.week)}</div><p class="quiet">模型判断，需要后续检验，不是已证实的世界事实。</p>${lessons}` : ""}<p class="quiet">完整过程保存在导出档案；本轮未展示的记录不等于被删除。以下为原始近期经历。</p>${records}`;
+  }
   const org = w.orgs?.[state.selected];
   if (state.tab === "roles" && org)
     records =
@@ -1020,6 +1029,8 @@ $("new-form").onsubmit = async (e) => {
       ...(form.has("transfers") ? { transfers: { enabled: true } } : {}),
       // Enabled with no terms, survival pressure applies its preset (pressure-v1).
       ...(form.has("pressure") ? { pressure: { enabled: true } } : {}),
+      ...(form.has("product_memory") ? { product_memory: { enabled: true } } : {}),
+      ...(form.has("product_evolution") ? { product_evolution: { enabled: true } } : {}),
       ...(Number(form.get("usage_cost")) > 0
         ? { market: { usage_cost: Number(form.get("usage_cost")) } }
         : {}),

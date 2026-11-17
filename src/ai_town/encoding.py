@@ -30,6 +30,7 @@ FIRST = (
     "learning_enabled",
 )
 LAST = (
+    "product_memory",
     "memories",
     "known_facts",
     "own_facts",

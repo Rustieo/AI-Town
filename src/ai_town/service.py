@@ -21,6 +21,7 @@ from .guidance import TEXTS as GUIDANCE_TEXTS
 from .intel import INTEL_VERSION, TEXTS
 from .kernel import Kernel
 from .llm import BudgetExceeded, request_settings
+from .memory_reflection import REFLECTION_PROMPT
 from .models import Scenario
 from .observations import company_observation
 from .org.drivers import RuleRoleDriver, make_drivers
@@ -28,6 +29,8 @@ from .org.protocols import FORUM_VERSION, PROMPT_TEXTS, PROTOCOL_VERSION
 from .org.validity import validity_report
 from .pressure import DEMAND_NOTE, PRESSURE_VERSION
 from .pressure import NOTE as PRESSURE_NOTE
+from .product_memory import MEMORY_VERSION, assemble
+from .production import EVOLUTION_VERSION
 from .rulepack import digest
 from .settings import Settings
 from .shocks import SHOCK_VERSION, catalog_digest
@@ -72,10 +75,15 @@ def check_anonymity(scenario: Scenario) -> None:
     kernel = Kernel(scenario)
     world = kernel.world
     found = leaks(SYSTEM_PROMPT) + leaks(PROMPT_TEXTS)
+    if scenario.product_memory.enabled and scenario.product_memory.reflection:
+        found += leaks(REFLECTION_PROMPT)
     for org in scenario.organizations:
         found += leaks([r.model_dump() for r in org.roles])
     for company_id in world.companies:
-        found += leaks(company_observation(world, company_id, pack=scenario.rule_pack))
+        observation = company_observation(world, company_id, pack=scenario.rule_pack)
+        if scenario.product_memory.enabled:
+            observation = assemble(world, company_id, observation, scenario.product_memory)
+        found += leaks(observation)
     if scenario.forum.enabled:
         found += leaks(kernel.forum_views())
     if scenario.shocks.enabled:
@@ -125,6 +133,16 @@ class TownService:
             source.update(path.relative_to(root).as_posix().encode())
             source.update(path.read_bytes())
         metadata = {
+            **(
+                {"product_evolution_version": EVOLUTION_VERSION}
+                if scenario.product_evolution.enabled
+                else {}
+            ),
+            **(
+                {"product_memory_version": MEMORY_VERSION}
+                if scenario.product_memory.enabled
+                else {}
+            ),
             "code_revision": revision,
             "source_sha256": source.hexdigest(),
             "schema_version": SCHEMA_VERSION,
@@ -249,6 +267,16 @@ class TownService:
                     f"{SCHEMA_VERSION}. Replay it or create a new run"
                 )
             scenario = Scenario.model_validate(run["config"])
+            if (
+                scenario.product_evolution.enabled
+                and run["metadata"].get("product_evolution_version") != EVOLUTION_VERSION
+            ):
+                raise ConflictError("product evolution version changed; replay or create a new run")
+            if (
+                scenario.product_memory.enabled
+                and run["metadata"].get("product_memory_version") != MEMORY_VERSION
+            ):
+                raise ConflictError("product memory version changed; replay or create a new run")
             if scenario.strategy == "deepseek" and run["metadata"]["model"] != self.settings.model:
                 raise ConflictError("configured model differs from the saved run model")
             if (

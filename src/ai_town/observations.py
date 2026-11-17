@@ -8,7 +8,7 @@ from .pressure import visible_demand, visible_pressure
 from .regulator import SEVERITY_BANDS, annual_turnover
 from .shocks import visible_shocks
 from .transfers import visible_transfers
-from .workflows import available_actions, occupied
+from .workflows import COSTS, available_actions, occupied
 
 RETIRED = {"withdrawn", "superseded"}
 FINISHED_WORK = {"completed", "failed", "cancelled"}
@@ -372,16 +372,44 @@ def company_observation(
         "enforcement_record": enforcement_record(world),
         "memories": retrieve(company),
     }
+    if world.product_evolution is not None:
+        evolution = world.product_evolution
+        observation["product_economics"] = {
+            "upgrade_quality_gain": evolution.upgrade_quality_gain,
+            "quality_cap": 1,
+            "upgrade_minimum_total_cost": sum(
+                COSTS[a] for a in ("upgrade", "design", "prepare_data", "build", "release")
+            ),
+            "repair_quality_gain": evolution.repair_quality_gain,
+            "quality_revenue_premium": evolution.quality_revenue_premium,
+            "说明": "升级立项后还须design、prepare_data、build、release；质量增益在构建成功时兑现，"
+            "上限1，达到上限后的升级无质量收益。新版发布替换旧版，不新增产品线或叠加营收。"
+            "质量还提高每次任务的收入：原单价×(1+quality_revenue_premium×max(0,quality-0.5))。"
+            "这是高价值任务的收入增益，不改变使用量成本；竞争者升级仍会影响市场份额。"
+            "新版本可能引入安全回归，不能把升级当成修复。fix主要降低当前版本风险；"
+            "test只测量，信号有±0.2抽样误差，同版本重复测试的波动不是风险变化的证据；"
+            "review解释已有测试，不产生独立风险测量。monitor汇集尚未分析的投诉，不降低风险。"
+            "learn成功提高能力，使未来修复更有效，但不直接降低现有风险；能力上限1。"
+            "内容安全整改逾期记录为overdue，不适用R-46命令的按周罚款和停线。"
+            "市场需求由企业共同竞争；同质量增加产品线不自动扩大份额。"
+            "费用和团队时间都应计入取舍；没有值得执行的动作时wait仍持续经营。",
+        }
     if world.usage is not None:
         # The firm knows its own unit economics (§11.11).
         usage = world.usage
+        weekly_uses = (
+            usage.last_week_uses.get(company_id, 0) if usage.last_week_uses is not None else None
+        )
+        weekly_revenue = observation["company"]["weekly_revenue"]
         observation["company"]["unit_economics"] = {
-            "revenue_per_use": usage.revenue_per_use,
+            "revenue_per_use": weekly_revenue / weekly_uses
+            if weekly_uses
+            else usage.revenue_per_use,
             "cost_per_use": usage.cost_per_use,
             "weekly_usage_cost": round(
-                observation["company"]["weekly_revenue"]
-                * usage.cost_per_use
-                / usage.revenue_per_use,
+                weekly_uses * usage.cost_per_use
+                if weekly_uses is not None
+                else weekly_revenue * usage.cost_per_use / usage.revenue_per_use,
                 2,
             ),
             "usage_costs": round(usage.paid.get(company_id, 0), 2),

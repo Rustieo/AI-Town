@@ -10,13 +10,14 @@ from .governance import HopSpecPlaceholder
 from .guidance import GuidanceOperations
 from .integrity import IntegrityOperations
 from .intel import IntelOperations
-from .market import demand_shares, sample_count
+from .market import demand_shares, sample_count, unit_revenue
 from .memory import record
 from .models import (
     Case,
     Company,
     Event,
     Evidence,
+    ProductMemoryState,
     Proposal,
     Remediation,
     Scenario,
@@ -30,6 +31,8 @@ from .org.drivers import RuleRoleDriver
 from .org.forum import ForumOperations
 from .org.runner import OrganizationOperations
 from .pressure import PressureOperations
+from .product_memory import assemble as memory_context
+from .product_memory import capture as capture_memory
 from .production import ProductionOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
@@ -74,6 +77,12 @@ class Kernel(
         if scenario.rule_pack and not self.world.rule_draws:
             self.world.rule_draws = draw_rules(scenario.rule_pack, scenario.seed)
         self.events: list[Event] = []
+        if scenario.product_evolution.enabled:
+            self.world.product_evolution = scenario.product_evolution.model_copy(deep=True)
+        if scenario.product_memory.enabled and self.world.product_memory is None:
+            if self.world.week:
+                raise ValueError("product memory needs an archive from the start of the run")
+            self.world.product_memory = ProductMemoryState()
         self.governance = HopSpecPlaceholder()
         # Drivers for multi-role companies by kind; model roles need the service's driver.
         self.role_drivers = role_drivers or {"rules": RuleRoleDriver()}
@@ -100,6 +109,8 @@ class Kernel(
             id=self.identifier("event"), week=self.world.week, kind=kind, actor=actor, data=data
         )
         self.events.append(event)
+        if self.world.product_memory is not None:
+            capture_memory(self.world, event)
         return event.id
 
     def rng(self, mechanism: str, entity: str) -> random.Random:
@@ -225,12 +236,40 @@ class Kernel(
                 cid,
                 self.scenario.learning_enabled,
                 self.scenario.rule_pack,
-                self.scenario.observation_limit,
+                None if self.scenario.product_memory.enabled else self.scenario.observation_limit,
                 self.scenario.utility.horizon_weeks,
             )
             observation["learning_enabled"] = self.scenario.learning_enabled
             if self.world.industry is not None:
                 observation = self.forum_observation(cid, observation)
+            if self.scenario.product_memory.enabled:
+                base_observation = observation
+                observation = memory_context(
+                    self.world, cid, observation, self.scenario.product_memory
+                )
+                previous = self.world.product_memory.reflections.get(cid, {})
+                if (
+                    self.scenario.product_memory.reflection
+                    and hasattr(agent, "reflect")
+                    and self.world.week - previous.get("week", 0) >= 26
+                    and observation["product_memory"]["lines"]
+                ):
+                    lessons, audit = agent.reflect(observation)
+                    # A failed review is explicit and clears stale advice; never use rule advice.
+                    self.world.product_memory.reflections[cid] = {
+                        "week": self.world.week,
+                        "lessons": lessons,
+                    }
+                    self.emit(
+                        "product_memory_reflected",
+                        cid,
+                        observation=observation,
+                        lessons=lessons,
+                        audit=audit,
+                    )
+                    observation = memory_context(
+                        self.world, cid, base_observation, self.scenario.product_memory
+                    )
             if pool is not None:
                 proposals.append((cid, observation, pool.submit(agent.decide, observation)))
             else:
@@ -407,6 +446,8 @@ class Kernel(
                 # Trust recovers between shocks; this week's shocks apply afterwards.
                 company.reputation += s.market.reputation_recovery * (1 - company.reputation)
         weekly_revenue = dict.fromkeys(self.world.companies, 0.0)
+        if self.world.usage is not None and self.world.product_evolution is not None:
+            self.world.usage.last_week_uses = dict.fromkeys(self.world.companies, 0)
         shocked = self.world.shocks is not None
         base = self.industry_demand() if self.world.pressure is not None else s.demand
         demand = self.shocked_demand(base) if shocked else base
@@ -424,7 +465,7 @@ class Kernel(
             perceived = sample_count(self.rng("perception", pid), harms, s.perception_rate)
             complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
             noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
-            revenue = uses * s.market.revenue_per_use
+            revenue = uses * unit_revenue(product, s)
             weekly_revenue[cid] += revenue
             company.uses += uses
             company.harms += harms
@@ -446,6 +487,8 @@ class Kernel(
                 self.charge(cid, cost)
                 paid = self.world.usage.paid
                 paid[cid] = paid.get(cid, 0) + cost
+                if self.world.usage.last_week_uses is not None:
+                    self.world.usage.last_week_uses[cid] += uses
                 conduct["usage_cost"] = cost
             company.reputation = max(
                 0.1, company.reputation - (complaints + noise) * s.market.complaint_reputation_hit
