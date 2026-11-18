@@ -18,7 +18,13 @@ def test_browser_entry_point_and_local_assets(tmp_path):
     assert '<html lang="zh-CN">' in response.text
     assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', response.text)
     assert len(assets) >= 3
-    for asset in [*assets, "/static/map.js", "/static/model.mjs", "/static/motion.mjs"]:
+    for asset in [
+        *assets,
+        "/static/map.js",
+        "/static/model.mjs",
+        "/static/motion.mjs",
+        "/static/memory.mjs",
+    ]:
         result = client.get(asset)
         assert result.status_code == 200, asset
         if asset.endswith((".js", ".mjs")):

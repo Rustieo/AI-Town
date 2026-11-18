@@ -31,6 +31,8 @@ import {
   visibleEvents,
 } from "./model.mjs?v=joint-1";
 
+import { companyMemory, renderMemories, renderLearning } from "./memory.mjs?v=memory-1";
+
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
   rules: "规则决策",
@@ -576,25 +578,9 @@ function renderInspector() {
       )
       .join("");
   }
-  if (state.tab === "memories")
-    records =
-      c.memories
-        .slice(-30)
-        .reverse()
-        .map(
-          (m) =>
-            `<div class="detail-record">${esc(m.text)}<small>W${m.week} · ${{ experience: "经历", lesson: "教训", policy: "制度" }[m.kind]} · ${esc(m.source_event)}</small></div>`,
-        )
-        .join("") || '<p class="quiet">还没有形成经历与记忆。</p>';
-  if (state.tab === "memories" && state.run.config.product_memory?.enabled) {
-    const memory = decision?.data.observation?.product_memory;
-    const details = memory?.lines.map((line) =>
-      `<div class="detail-record"><strong>${esc(line.line_id)}</strong><small>${line.adverse ? "曾被认定违规或受罚" : "尚未受罚 · 收益代表"} · 累计可归属净收益 ${number(line.ledger.net_contribution)}</small><small>归档 ${line.archived_events} 条 · 本轮原文 ${line.timeline.length} 条${line.versions ? "，另含版本汇总" : ""}</small>${(line.versions ?? []).map((v) => `<small>版本 ${number(v.version)} · 质量 ${number(v.quality)} · 运营 ${number(v.operating_weeks)} 周 · 净贡献 ${number(v.net_contribution)}</small>`).join("")}<details><summary>查看本轮收到的经历与经营结果</summary><pre>${esc(JSON.stringify({ timeline: line.timeline, ...(line.versions ? { versions: line.versions } : {}) }, null, 2))}</pre></details></div>`
-    ).join("") ?? "";
-    const reflection = memory?.reflection;
-    const lessons = reflection?.lessons.map((lesson) => `<div class="detail-record"><small>${esc(lesson.evidence)}</small><p>${esc(lesson.hypothesis)}</p></div>`).join("") ?? "";
-    records = `<div class="detail-label">最近决策实际收到的产品经历${decision ? ` · W${decision.week}` : ""}</div>${details || '<p class="quiet">尚无符合条件的产品经历。</p>'}${lessons ? `<div class="detail-label">企业复盘假设 · W${number(reflection.week)}</div><p class="quiet">模型判断，需要后续检验，不是已证实的世界事实。</p>${lessons}` : ""}<p class="quiet">完整过程保存在导出档案；本轮未展示的记录不等于被删除。以下为原始近期经历。</p>${records}`;
-  }
+  const memory = companyMemory(w, state.events, state.selected);
+  if (state.tab === "memories") records = renderMemories(memory, w, state.run.config);
+  if (state.tab === "learning") records = renderLearning(memory, state.run.config);
   const org = w.orgs?.[state.selected];
   if (state.tab === "roles" && org)
     records =
@@ -636,7 +622,7 @@ function renderInspector() {
         .join("") || '<p class="quiet">目前没有监管案件。</p>';
   const shown = decisionSummary(decision);
   $("inspector-content").innerHTML =
-    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${shown ? `${esc(ACTIONS[shown.action])} · ${esc(shown.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : esc(shown?.source ?? (org ? "多角色组织" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`))}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${w.usage ? `<div><span>用量成本</span><strong>${number(w.usage.paid[c.profile.id] ?? 0)}</strong></div><div><span>毛利率</span><strong>${c.revenue ? percent(1 - (w.usage.paid[c.profile.id] ?? 0) / c.revenue) : "—"}</strong></div>` : ""}${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}${pressureMetrics(w, c.profile.id)}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆 ${c.memories.length}</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button>${org ? `<button role="tab" aria-selected="${state.tab === "roles"}" data-tab="roles" class="${state.tab === "roles" ? "active" : ""}">角色 ${Object.keys(org.roles).length}</button>` : ""}</div><div role="tabpanel">${records}</div>`;
+    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${shown ? `${esc(ACTIONS[shown.action])} · ${esc(shown.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : esc(shown?.source ?? (org ? "多角色组织" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`))}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${w.usage ? `<div><span>用量成本</span><strong>${number(w.usage.paid[c.profile.id] ?? 0)}</strong></div><div><span>毛利率</span><strong>${c.revenue ? percent(1 - (w.usage.paid[c.profile.id] ?? 0) / c.revenue) : "—"}</strong></div>` : ""}${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}${pressureMetrics(w, c.profile.id)}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆</button><button role="tab" aria-selected="${state.tab === "learning"}" data-tab="learning" class="${state.tab === "learning" ? "active" : ""}">学习</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button>${org ? `<button role="tab" aria-selected="${state.tab === "roles"}" data-tab="roles" class="${state.tab === "roles" ? "active" : ""}">角色 ${Object.keys(org.roles).length}</button>` : ""}</div><div role="tabpanel">${records}</div>`;
 }
 // Survival pressure (pressure-v1): financing received and the next pending milestone.
 function pressureMetrics(w, cid) {

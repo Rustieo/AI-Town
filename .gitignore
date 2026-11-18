@@ -8,6 +8,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 data/
+scripts/
 dist/
 .DS_Store
 .claude/launch.json

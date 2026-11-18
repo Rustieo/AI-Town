@@ -734,7 +734,8 @@ select {
 }
 .tabs {
   display: flex;
-  gap: 20px;
+  gap: 16px;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--line);
   margin-top: 20px;
 }
@@ -776,6 +777,64 @@ select {
 .record-head span {
   color: #c9b08a;
   font-size: 10px;
+}
+.memory-panel details {
+  margin: 8px 0;
+}
+.memory-panel summary {
+  cursor: pointer;
+  color: #e4c89f;
+  font-size: 11px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.memory-panel summary:focus-visible {
+  outline: 2px solid #e4b573;
+  outline-offset: 3px;
+}
+.memory-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow: auto;
+  padding: 8px;
+  background: #241f2c;
+  font: 10px/1.7 monospace;
+}
+.memory-panel p {
+  margin: 6px 0;
+}
+.memory-lesson,
+.memory-receipt {
+  margin: 10px 0;
+  padding: 10px;
+  border-left: 2px solid #806175;
+  background: #302735;
+  font-size: 11px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.memory-lesson {
+  border-left-color: #d7ab7b;
+}
+.memory-panel strong {
+  color: #f0ddc4;
+  font-weight: 500;
+}
+.memory-panel small {
+  display: block;
+  color: #b4a0b3;
+  font-size: 10px;
+}
+.memory-ledger {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 12px 0;
+}
+.memory-ledger b {
+  display: block;
+  color: #f0ddc4;
 }
 .events-panel {
   margin-top: 20px;
