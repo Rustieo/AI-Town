@@ -365,6 +365,7 @@ class TownService:
             kernel = Kernel(
                 scenario, self.store.snapshot(run_id), make_drivers(self.settings, self.transport)
             )
+            kernel.archived_role_views = {}
             agent = make_agent(scenario, self.settings, self.transport, kernel)
             revision = run["revision"]
             for _ in range(min(steps, scenario.weeks - kernel.world.week)):
@@ -375,7 +376,12 @@ class TownService:
                     self.store.set_status(run_id, "invalid", {"invalid_reason": str(error)})
                     raise ConflictError(f"run stopped and marked invalid: {error}") from error
                 revision = self.store.commit(
-                    run_id, revision, kernel.world, events, kernel.world.week >= scenario.weeks
+                    run_id,
+                    revision,
+                    kernel.world,
+                    events,
+                    kernel.world.week >= scenario.weeks,
+                    kernel.archived_role_views,
                 )
             return {"run": self.store.get(run_id), "metrics": metrics(kernel.world)}
         finally:

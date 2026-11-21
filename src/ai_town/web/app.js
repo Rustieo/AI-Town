@@ -497,6 +497,10 @@ function renderEntities() {
 function renderCompanies() {
   if (!state.world) return;
   const companies = Object.values(state.world.companies);
+  const journal = new URLSearchParams({ run: state.run.id });
+  if (companies.some((c) => c.profile.id === state.selected)) journal.set("company", state.selected);
+  if (state.history) journal.set("week", state.world.week);
+  $("journal-link").href = `/journal?${journal}`;
   $("company-count").textContent = String(companies.length).padStart(2, "0");
   $("company-list").innerHTML = companies
     .map(
@@ -1143,7 +1147,7 @@ async function init() {
   try {
     await api("/health");
     const runs = await archives();
-    const saved = savedSelection();
+    const saved = new URLSearchParams(location.search).get("run") ?? savedSelection();
     const run = runs.find((r) => r.id === saved) ?? runs[0];
     if (run) await loadRun(run.id);
     else {

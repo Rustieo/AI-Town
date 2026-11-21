@@ -225,6 +225,8 @@ class OrganizationOperations(KnowledgeOperations):
             # Model views are kept for audit; rule stand-ins are reproducible from the state.
             **({"view": view} if config.driver == "llm" else {}),
         )
+        if config.driver == "rules" and self.archived_role_views is not None:
+            self.archived_role_views[source] = text
         return result.output, source
 
     # The week --------------------------------------------------------------------

@@ -77,6 +77,7 @@ class Kernel(
         if scenario.rule_pack and not self.world.rule_draws:
             self.world.rule_draws = draw_rules(scenario.rule_pack, scenario.seed)
         self.events: list[Event] = []
+        self.archived_role_views: dict[str, str] | None = None
         if scenario.product_evolution.enabled:
             self.world.product_evolution = scenario.product_evolution.model_copy(deep=True)
         if scenario.product_memory.enabled and self.world.product_memory is None:
@@ -136,6 +137,8 @@ class Kernel(
 
     def tick(self, agent: Agent) -> list[Event]:
         self.events = []
+        if self.archived_role_views is not None:
+            self.archived_role_views.clear()
         if self.world.week >= self.scenario.weeks:
             return []
         self.world.week += 1

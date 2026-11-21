@@ -41,6 +41,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def town_ui():
         return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/journal", include_in_schema=False)
+    def journal_ui():
+        return FileResponse(web_root / "journal.html", headers={"Cache-Control": "no-cache"})
+
     @app.exception_handler(KeyError)
     async def missing(request: Request, error: KeyError):
         return JSONResponse(
@@ -129,6 +133,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/runs/{run_id}/metrics")
     def get_metrics(run_id: str):
         return metrics(service.store.snapshot(run_id))
+
+    @app.get("/runs/{run_id}/journal")
+    def journal(
+        run_id: str,
+        company: str,
+        week: int | None = Query(default=None, ge=0),
+        after: int = Query(default=0, ge=0),
+        limit: int = Query(default=12, ge=1, le=50),
+    ):
+        return service.store.decision_journal(run_id, company, week, after, limit)
 
     @app.get("/runs/{run_id}/events")
     def events(

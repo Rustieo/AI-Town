@@ -10,6 +10,7 @@ from test_llm import answer, opening_observation
 
 from ai_town.agents import SYSTEM_PROMPT, DeepSeekAgent, RuleAgent
 from ai_town.encoding import encode
+from ai_town.journal import journal_step
 from ai_town.kernel import Kernel
 from ai_town.llm import WEB_TOOLS, BudgetExceeded, Tally, WebSession, public_url
 from ai_town.models import Scenario
@@ -85,6 +86,32 @@ def test_search_open_decision_and_audit():
     assert requests[3][1] == {"url": "https://example.org/a"}
     assert requests[4][1]["messages"][2]["reasoning_content"] == "reason"
     assert decision.audit["attempts"][3]["result"]["truncated"]
+    event = {"kind": "decision", "week": 1, "data": {"observation": obs, "audit": decision.audit}}
+    sent = [body for path, body in requests if path.endswith("/chat/completions")]
+    archived = journal_step(event, {})["requests"]
+    assert [{**r["parameters"], "messages": r["messages"]} for r in archived] == sent
+    assert not any(r["reconstructed"] for r in archived)
+    # Old archives kept the observations, responses and tool results, but no request body.
+    legacy = {
+        **decision.audit,
+        "attempts": [
+            {
+                k: v
+                for k, v in a.items()
+                if k not in ("request_parameters", "input_messages", "added_messages")
+            }
+            for a in decision.audit["attempts"]
+        ],
+    }
+    event["data"]["audit"] = legacy
+    metadata = {
+        "model_max_tokens": sent[0].get("max_tokens"),
+        "web_search": True,
+        "web_max_calls": Settings().web_max_calls,
+    }
+    restored = journal_step(event, metadata)["requests"]
+    assert all(r["reconstructed"] for r in restored)
+    assert [{**r["parameters"], "messages": r["messages"]} for r in restored] == sent
     assert json.dumps(obs) == original
     assert WebSession(Settings(), None).refs == {}
 

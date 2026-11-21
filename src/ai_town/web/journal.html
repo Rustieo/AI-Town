@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#191622" />
+  <title>企业决策日志 · AI Town</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css?v=journal-1" />
+  <link rel="stylesheet" href="/static/journal.css" />
+  <script type="module" src="/static/journal.js"></script>
+</head>
+<body class="journal">
+  <div class="journal-shell">
+    <header class="journal-nav">
+      <a class="brand" href="/"><span class="brand-mark">▟</span>
+        <span>AI TOWN<small>合规小镇</small></span></a>
+      <a class="return" id="back" href="/">← 小镇全景</a>
+    </header>
+    <main>
+      <section class="journal-cover">
+        <h1>企业决策日志</h1>
+      </section>
+      <div class="journal-layout">
+        <aside aria-label="实验与企业选择">
+          <label class="section-title" for="runs">实验档案</label>
+          <select id="runs" disabled><option>正在载入…</option></select>
+          <h2 class="section-title">企业名册</h2>
+          <div id="roster"></div>
+        </aside>
+        <section class="records" aria-labelledby="record-title">
+          <header class="record-bar">
+            <div><h2 id="record-title">决策时间线</h2><p id="record-meta"></p></div>
+            <label>查看周次 <select id="weeks" disabled><option value="">全部周次</option></select></label>
+          </header>
+          <ol id="timeline" aria-label="按发生顺序排列的交互"></ol>
+          <p id="notice" role="status">正在读取实验档案…</p>
+          <button id="more" class="button" hidden>继续读取 ↓</button>
+          <button id="retry" class="button" hidden>重新载入</button>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

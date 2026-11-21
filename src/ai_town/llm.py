@@ -148,6 +148,24 @@ def backoff(settings: Settings, retry: int, response: httpx.Response | None) -> 
     return min(delay, 60.0)
 
 
+def chat_parameters(model, provider, thinking, max_tokens, model_routing, tools_enabled):
+    """The non-message portion of the JSON request body."""
+    params = {"model": model}
+    if tools_enabled:
+        params.update(tools=WEB_TOOLS, tool_choice="auto")
+    else:
+        params["response_format"] = {"type": "json_object"}
+    if max_tokens is not None:
+        params["max_tokens"] = max_tokens
+    if provider == "openrouter":
+        params["provider"] = model_routing
+        if thinking is not None:
+            params["reasoning"] = {"enabled": thinking == "enabled"}
+    elif thinking is not None:
+        params["thinking"] = {"type": thinking}
+    return params
+
+
 def complete(
     settings: Settings,
     model: str,
@@ -160,37 +178,33 @@ def complete(
 ) -> tuple[BaseModel | None, list[dict]]:
     """The validated output, or None after the attempts recorded in the returned list.
     `thinking` is "enabled", "disabled", or None for the provider's default."""
-    body = {
-        "model": model,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content},
-        ],
-    }
-    if settings.max_tokens is not None:
-        body["max_tokens"] = settings.max_tokens
     openrouter = settings.provider == "openrouter"
-    if thinking is not None:
-        if openrouter:
-            body["reasoning"] = {"enabled": thinking == "enabled"}
-        else:
-            body["thinking"] = {"type": thinking}
-    if openrouter:
-        body["provider"] = routing(settings)
     web = WebSession(settings, guard) if settings.web_search else None
-    if web:
-        body.pop("response_format", None)
-        body["tools"] = WEB_TOOLS
-        body["tool_choice"] = "auto"
-        body["messages"][0]["content"] += WEB_TOOL_GUIDANCE
+    body = chat_parameters(
+        model,
+        settings.provider,
+        thinking,
+        settings.max_tokens,
+        routing(settings) if openrouter else None,
+        bool(web),
+    )
+    body["messages"] = [
+        {"role": "system", "content": system + WEB_TOOL_GUIDANCE if web else system},
+        {"role": "user", "content": content},
+    ]
+    recorded_messages = 0
     attempts: list[dict] = []
     outputs = retries = 0
     with httpx.Client(timeout=settings.timeout, transport=transport) as client:
         while outputs < OUTPUT_ATTEMPTS:
             if guard is not None:
                 guard.before_model_call()
-            attempt: dict = {}
+            # Messages only grow between requests. Archive the new suffix, including tool
+            # turns, and the actual options for this request (tools may have been removed).
+            attempt = {"request_parameters": {k: v for k, v in body.items() if k != "messages"}}
+            key = "input_messages" if not attempts else "added_messages"
+            attempt[key] = body["messages"][recorded_messages:]
+            recorded_messages = len(body["messages"])
             attempts.append(attempt)
             response = None
             started = time.monotonic()

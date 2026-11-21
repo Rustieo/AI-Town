@@ -512,3 +512,29 @@ def test_a_run_continues_only_with_the_provider_it_started_with(tmp_path):
     service.settings = openrouter(model="deepseek-flash", database=service.settings.database)
     with pytest.raises(ConflictError, match="model_provider"):
         service.advance(run["id"], 1)
+
+
+def test_journal_preserves_initial_messages_and_unsuccessful_replies():
+    from ai_town.journal import journal_step
+
+    view = opening_observation()
+    transport, sent = sequence(answer("invalid"), answer(""))
+    decision = DeepSeekAgent(settings(), transport).decide(view)
+    event = {
+        "kind": "decision",
+        "week": 1,
+        "data": {
+            "observation": view,
+            "proposal": decision.proposal.model_dump(),
+            "audit": decision.audit,
+        },
+    }
+    step = journal_step(event, {})
+    assert step["messages"] == sent[0]["messages"]
+    assert step["view"] == json.loads(sent[0]["messages"][1]["content"])
+    assert not step["reconstructed"]
+    assert [a["content"] for a in step["calls"]] == ["invalid", ""]
+    assert step["technical_failure"] and step["output"]["action"] == "wait"
+    del decision.audit["attempts"][0]["input_messages"]
+    restored = journal_step(event, {})
+    assert restored["reconstructed"] and restored["messages"] == sent[0]["messages"]

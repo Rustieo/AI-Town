@@ -104,3 +104,62 @@ def test_imported_town_assets_and_animation_frames_are_self_contained(tmp_path):
     for name in ["background.webp", "frame.svg", "upheaval_pro.ttf", "LICENSE", "NOTICE.txt"]:
         assert client.get(base + name).status_code == 200, name
     assert client.get("/static/camera.mjs").status_code == 200
+
+
+def test_journal_pages_committed_company_and_forum_inputs(tmp_path):
+    client = TestClient(create_app(Settings(database=str(tmp_path / "journal.db"))))
+    assert client.get("/journal").status_code == 200
+    assert client.get("/runs").json() == []
+    run = client.post(
+        "/runs",
+        json={
+            "weeks": 3,
+            "strategy": "rules",
+            "organizations": [{"company_id": "A"}],
+            "forum": {"enabled": True, "interval_weeks": 2},
+        },
+    ).json()
+    url = f"/runs/{run['id']}"
+    assert client.get(url + "/journal?company=A").json()["events"] == []
+    assert client.post(url + "/step", json={"steps": 3}).is_success
+    params = {"company": "A", "week": 2, "limit": 1}
+    steps = []
+    while True:
+        page = client.get(url + "/journal", params=params).json()
+        assert page["latest_week"] == 3
+        steps.extend(page["events"])
+        if page["next_after"] is None:
+            break
+        assert page["next_after"] > params.get("after", 0)
+        params["after"] = page["next_after"]
+    assert any(s["role"] == "A:ceo" for s in steps)
+    for step in steps:
+        assert step["week"] == step["view"]["week"] == 2
+        assert step["view"]["company"]["id"] == "A"
+        assert "rule_draws" not in step["view"]
+        assert step["messages"] is None
+        if step["role"] == "engineering":
+            assert "cash" not in step["view"]["company"]
+    single = client.get(url + "/journal?company=B&week=2").json()["events"]
+    assert any(s["role"] == "B:agent" for s in single)
+    assert all(s["view"]["company"]["id"] == "B" for s in single)
+    assert client.get(url + "/journal?company=unknown").status_code == 404
+
+
+def test_older_role_record_without_view_and_model_review():
+    from ai_town.journal import journal_step
+
+    old = {"week": 4, "kind": "role_call", "data": {"role": "ceo", "output": {"reason": "通过"}}}
+    assert journal_step(old, {})["view"] is None
+    review = {
+        "week": 26,
+        "kind": "product_memory_reflected",
+        "data": {
+            "observation": {"week": 26, "memories": []},
+            "lessons": [],
+            "audit": {"model": "m", "source_check_failed": True, "model_request": "older"},
+        },
+    }
+    step = journal_step(review, {})
+    assert step["source_check_failed"] and step["output"] == []
+    assert step["messages"] is None

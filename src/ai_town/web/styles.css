@@ -1768,3 +1768,13 @@ body.map-expanded {
     margin-left: auto;
   }
 }
+
+#journal-link {
+  display: inline-block;
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  #journal-link { margin-bottom: 12px; }
+}
