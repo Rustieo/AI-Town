@@ -8,7 +8,8 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 data/
-scripts/
+/scripts/*
+!/scripts/pilot_real_agent.py
 dist/
 .DS_Store
 .claude/launch.json

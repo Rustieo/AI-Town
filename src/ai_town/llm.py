@@ -175,8 +175,11 @@ def complete(
     guard: Guard | None = None,
     transport: httpx.BaseTransport | None = None,
     thinking: str | None = None,
+    *,
+    attempts: list[dict] | None = None,
 ) -> tuple[BaseModel | None, list[dict]]:
     """The validated output, or None after the attempts recorded in the returned list.
+    A caller-owned list retains paid attempts even if the guard stops a retry.
     `thinking` is "enabled", "disabled", or None for the provider's default."""
     openrouter = settings.provider == "openrouter"
     web = WebSession(settings, guard) if settings.web_search else None
@@ -193,7 +196,8 @@ def complete(
         {"role": "user", "content": content},
     ]
     recorded_messages = 0
-    attempts: list[dict] = []
+    if attempts is None:
+        attempts = []
     outputs = retries = 0
     with httpx.Client(timeout=settings.timeout, transport=transport) as client:
         while outputs < OUTPUT_ATTEMPTS:
