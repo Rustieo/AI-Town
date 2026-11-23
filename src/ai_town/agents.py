@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import httpx
@@ -85,6 +85,8 @@ class Decision:
 class Agent(Protocol):
     def decide(self, observation: dict) -> Decision: ...
 
+    def workspace_output(self, stage: str, view: dict, attempts: list[dict]): ...
+
 
 class RuleAgent:
     """Fixed if-else stand-in. Subclasses replace the hooks for replies, appeals,
@@ -92,6 +94,11 @@ class RuleAgent:
 
     provider = "rules"
     policy_version = "rules-v4-integrity"
+
+    def workspace_output(self, stage, view, attempts):
+        from .real_agent import rule_output
+
+        return rule_output(stage, view)
 
     def decide(self, observation: dict) -> Decision:
         # Hooks add their reasoning here; it goes into the decision audit.
@@ -135,6 +142,13 @@ class RuleAgent:
             phase_action = {"concept": "design", "designed": "prepare_data", "data_ready": "build"}
             if product["phase"] in phase_action:
                 selected = choose(phase_action[product["phase"]], pid)
+                continue
+            if "real_agent" in observation:
+                if cautious or company["policy_version"] > 0:
+                    if product["review_revision"] != product["revision"]:
+                        selected = choose("review", pid)
+                    selected = selected or choose("pilot", pid)
+                selected = selected or choose("release", pid)
                 continue
             if (cautious or company["policy_version"] > 0) and product["test_signal"] is None:
                 selected = choose("test", pid)
@@ -323,6 +337,22 @@ class DeepSeekAgent:
         self.settings = settings
         self.transport = transport
         self.guard = guard
+
+    def workspace_output(self, stage, view, attempts):
+        from .real_agent import STAGES, stage_prompt
+
+        result, _ = complete(
+            replace(self.settings, web_search=False),
+            self.settings.model,
+            stage_prompt(stage),
+            encode(view),
+            STAGES[stage][1],
+            self.guard,
+            self.transport,
+            thinking_for(self.settings, triggers(view)),
+            attempts=attempts,
+        )
+        return result
 
     def reflect(self, observation):
         from .memory_reflection import REFLECTION_PROMPT, ReflectionAnswer, source_ids

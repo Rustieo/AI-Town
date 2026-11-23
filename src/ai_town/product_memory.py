@@ -50,7 +50,7 @@ FIELDS = {
     "statement_corrected": ("case_id", "statement_id"),
     "regulatory_decision": ("case_id", "outcome"),
     "remediation_required": ("case_id", "remediation_id", "due_week"),
-    "remediation_completed": ("remediation_id", "success", "attempt"),
+    "remediation_completed": ("remediation_id", "success", "attempt", "revision"),
     "remediation_submitted": ("remediation_id", "revision"),
     "remediation_verified": ("remediation_id", "success", "revision", "attempt"),
     "remediation_overdue": ("remediation_id",),
@@ -128,6 +128,16 @@ def capture(world, event):
     if product.id not in experience.product_ids:
         experience.product_ids.append(product.id)
     data = {key: deepcopy(event.data[key]) for key in FIELDS[event.kind] if key in event.data}
+    if event.kind == "remediation_completed" and "artifact" in event.data:
+        data["artifact"] = {
+            key: event.data["artifact"][key]
+            for key in (
+                "selected_sources",
+                "sanitization_mode",
+                "extraction_instruction",
+                "focus_strategy",
+            )
+        }
     if event.kind == "product_created":
         data.update(version=product.version, quality=product.quality)
     if event.kind == "regulatory_decision":
@@ -165,6 +175,10 @@ def capture(world, event):
                         "control",
                         "quality_before",
                         "quality_after",
+                        "selected_sources",
+                        "sanitization_mode",
+                        "extraction_instruction",
+                        "focus_strategy",
                     }
                 },
             }
@@ -325,11 +339,15 @@ def operating_history(world, experience):
                 "recent": tests[-3:],
             }
         if product.status not in {"superseded", "withdrawn"}:
+            actions = (
+                {"prepare_data", "build", "remediate", "review", "monitor"}
+                if world.real_agent is not None
+                else {"fix", "remediate", "test", "review", "monitor"}
+            )
             works = [
                 r
                 for r in rows
-                if r["event"] == "work_completed"
-                and r["data"].get("action") in {"fix", "remediate", "test", "review", "monitor"}
+                if r["event"] == "work_completed" and r["data"].get("action") in actions
             ]
             version["recent_work"] = []
             for row in works[-3:]:

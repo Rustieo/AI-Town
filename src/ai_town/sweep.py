@@ -116,6 +116,8 @@ def check(scenario: Scenario) -> None:
     """A sweep must not call a model."""
     from .service import forum_models, uses_models
 
+    if scenario.real_agent.enabled:
+        raise ValueError("sweeps do not support real_agent")
     if scenario.strategy not in STRATEGIES:
         raise ValueError("sweeps run only the rules and utility strategies")
     if uses_models(scenario) or forum_models(scenario):

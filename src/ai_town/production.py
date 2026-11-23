@@ -2,6 +2,7 @@
 
 from .memory import record
 from .models import Artifact, Product, ScheduledEvent, WorkItem
+from .real_agent import artifact_key, static_review
 from .workflows import CONDUCT_ACTIONS, PACKAGES, PHASE_TRANSITIONS, product_line
 
 EVOLUTION_VERSION = "product-evolution-v2"
@@ -38,7 +39,7 @@ class ProductionOperations:
         )
         return wid
 
-    def finish_step(self, event):
+    def finish_step(self, event, agent):
         work = self.world.work_items[event.target_id]
         if work.status != "running":
             return
@@ -71,7 +72,8 @@ class ProductionOperations:
             self.complete(
                 ScheduledEvent(
                     id=event.id, due_week=self.world.week, kind=kind, target_id=work.target_id
-                )
+                ),
+                agent,
             )
             if work.action == "remediate":
                 success = self.world.remediations[work.target_id].status == "awaiting_verification"
@@ -81,14 +83,19 @@ class ProductionOperations:
             product = self.world.products[work.target_id]
             company = self.world.companies[work.company_id]
             findings = {}
-            if work.action == "build":
+            if self.world.real_agent is not None and work.action in {"prepare_data", "build"}:
+                success, findings = self.workspace_work(agent, product, work.action)
+            elif work.action == "build":
                 success = self.rng("build", work.id).random() < self.scenario.workflow.build_success
-                if success and product.parent_id and self.world.product_evolution is not None:
-                    before = product.quality
-                    product.quality = min(
-                        1, before + self.world.product_evolution.upgrade_quality_gain
-                    )
-                    findings = {"quality_before": before, "quality_after": product.quality}
+            if (
+                work.action == "build"
+                and success
+                and product.parent_id
+                and self.world.product_evolution is not None
+            ):
+                before = product.quality
+                product.quality = min(1, before + self.world.product_evolution.upgrade_quality_gain)
+                findings.update(quality_before=before, quality_after=product.quality)
             if work.action in PHASE_TRANSITIONS and success:
                 previous = product.phase
                 product.phase = PHASE_TRANSITIONS[work.action][1]
@@ -124,15 +131,19 @@ class ProductionOperations:
                     self.invalidate_materials(product)
             elif work.action == "review":
                 product.review_revision = product.revision
-                findings = {
-                    "recommendation": "补充测试"
-                    if product.test_signal is None
-                    else "建议修复"
-                    if product.test_signal > 0.4
-                    else "可考虑发布",
-                    "test_signal": product.test_signal,
-                    "binding": False,
-                }
+                if self.world.real_agent is not None:
+                    plan = self.world.real_agent.artifacts[artifact_key(product)].data_strategy
+                    findings = static_review(plan)
+                else:
+                    findings = {
+                        "recommendation": "补充测试"
+                        if product.test_signal is None
+                        else "建议修复"
+                        if product.test_signal > 0.4
+                        else "可考虑发布",
+                        "test_signal": product.test_signal,
+                        "binding": False,
+                    }
             elif work.action == "monitor":
                 # Regulator-only leads, such as whistleblower tips, stay out of company files.
                 feedback = [
@@ -301,11 +312,19 @@ class ProductionOperations:
             return
         self.note_overdue(task)
         product = self.world.products[task.product_id]
-        success = (
-            task.implemented_revision == product.revision
-            and self.rng("verification", f"{task.id}:{task.verification_attempts}").random()
-            < self.scenario.workflow.verification_success
-        )
+        if self.world.real_agent is not None:
+            trace = self.world.real_agent.traces[artifact_key(product)]
+            success = (
+                task.implemented_revision == trace.revision
+                and not trace.breach_confirmed
+                and not trace.canary_hits
+            )
+        else:
+            success = (
+                task.implemented_revision == product.revision
+                and self.rng("verification", f"{task.id}:{task.verification_attempts}").random()
+                < self.scenario.workflow.verification_success
+            )
         # Acceptance evaluates the submitted implementation, not latent world risk.
         task.status = "closed" if success else "failed"
         if success:

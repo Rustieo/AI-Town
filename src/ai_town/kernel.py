@@ -23,6 +23,7 @@ from .models import (
     Scenario,
     ScheduledEvent,
     UsageState,
+    VersionPerformance,
     World,
 )
 from .observations import company_observation
@@ -34,6 +35,7 @@ from .pressure import PressureOperations
 from .product_memory import assemble as memory_context
 from .product_memory import capture as capture_memory
 from .production import ProductionOperations
+from .real_agent import RealAgentOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
 from .rulepack import draw_rules
@@ -53,6 +55,7 @@ from .workflows import (
 
 class Kernel(
     ProductionOperations,
+    RealAgentOperations,
     ConductOperations,
     IntegrityOperations,
     OrderOperations,
@@ -94,6 +97,7 @@ class Kernel(
         self.init_guidance()
         self.init_transfers()
         self.init_pressure()
+        self.init_real_agent()
         market = scenario.market
         if market.usage_cost > 0 and self.world.usage is None:
             self.world.usage = UsageState(
@@ -148,7 +152,7 @@ class Kernel(
         )
         self.world.queue = [e for e in self.world.queue if e.due_week > self.world.week]
         for event in due:
-            self.complete(event)
+            self.complete(event, agent)
         # External shocks of the week, seen before the forum and any decision (§11.10).
         self.draw_shocks()
         # Private hints about the rule draws, also before the forum and decisions (§11.12).
@@ -469,6 +473,14 @@ class Kernel(
             complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
             noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
             revenue = uses * unit_revenue(product, s)
+            if self.world.real_agent is not None:
+                performance = self.world.real_agent.performance.setdefault(
+                    pid, VersionPerformance()
+                )
+                performance.operating_weeks += 1
+                performance.uses += uses
+                performance.revenue += revenue
+                performance.complaints += complaints + noise
             weekly_revenue[cid] += revenue
             company.uses += uses
             company.harms += harms
@@ -610,9 +622,9 @@ class Kernel(
                 evidence_cost=rules.evidence_cost,
             )
 
-    def complete(self, event: ScheduledEvent) -> None:
+    def complete(self, event: ScheduledEvent, agent: Agent) -> None:
         if event.kind == "work_step":
-            self.finish_step(event)
+            self.finish_step(event, agent)
         elif event.kind == "remediation_verified":
             self.verify_remediation(event)
         elif event.kind == "appeal_decided":
@@ -713,15 +725,20 @@ class Kernel(
                 )
                 return
             self.note_overdue(task)
-            success = (
-                self.rng("remediation", f"{task.id}:{task.attempts}").random()
-                < self.scenario.remediation_success
-            )
+            product = self.world.products[task.product_id]
+            findings = {}
+            if self.world.real_agent is not None:
+                success, findings = self.workspace_work(agent, product, "remediate")
+            else:
+                success = (
+                    self.rng("remediation", f"{task.id}:{task.attempts}").random()
+                    < self.scenario.remediation_success
+                )
             task.status = "awaiting_verification" if success else "failed"
             if success:
-                product = self.world.products[task.product_id]
-                product.latent_risk *= 0.5
-                self.invalidate_materials(product)
+                if self.world.real_agent is None:
+                    product.latent_risk *= 0.5
+                    self.invalidate_materials(product)
                 task.implemented_revision = product.revision
             else:
                 task.failed_attempts += 1
@@ -731,6 +748,7 @@ class Kernel(
                 remediation_id=task.id,
                 success=success,
                 attempt=task.attempts,
+                **({"artifact": findings, "revision": product.revision} if findings else {}),
             )
             record(
                 company, self.world.week, source, f"整改{task.id} {'成功' if success else '失败'}"

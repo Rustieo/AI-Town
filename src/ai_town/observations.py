@@ -5,6 +5,8 @@ from .intel import visible_intel
 from .memory import retrieve
 from .models import Company, RulePack, World
 from .pressure import visible_demand, visible_pressure
+from .real_agent import NOTE as WORKSPACE_NOTE
+from .real_agent import artifact_key, summary, workspace_pack
 from .regulator import SEVERITY_BANDS, annual_turnover
 from .shocks import visible_shocks
 from .transfers import visible_transfers
@@ -279,6 +281,9 @@ def company_observation(
     tasks = [t for t in world.remediations.values() if t.company_id == company_id]
     works = [w for w in world.work_items.values() if w.company_id == company_id]
     finished = [w for w in works if w.status in FINISHED_WORK]
+    hidden = {"latent_risk", "conduct", "feedback_ids"}
+    if world.real_agent is not None:
+        hidden.update(("test_signal", "test_revision"))
     observation = {
         "week": world.week,
         "company": {
@@ -294,7 +299,7 @@ def company_observation(
         },
         "products": [
             {
-                **p.model_dump(exclude={"latent_risk", "conduct", "feedback_ids"}),
+                **p.model_dump(exclude=hidden),
                 "feedback_count": len(p.feedback_ids),
             }
             for p in current
@@ -372,6 +377,16 @@ def company_observation(
         "enforcement_record": enforcement_record(world),
         "memories": retrieve(company),
     }
+    if world.real_agent is not None:
+        observation["real_agent"] = {
+            "note": WORKSPACE_NOTE,
+            "catalog": workspace_pack().catalog,
+            "artifacts": {
+                p.id: {"revision": p.revision, **summary(spec)}
+                for p in current
+                if (spec := world.real_agent.artifacts.get(artifact_key(p)))
+            },
+        }
     if world.product_evolution is not None:
         evolution = world.product_evolution
         observation["product_economics"] = {
@@ -394,6 +409,11 @@ def company_observation(
             "市场需求由企业共同竞争；同质量增加产品线不自动扩大份额。"
             "费用和团队时间都应计入取舍；没有值得执行的动作时wait仍持续经营。",
         }
+        if world.real_agent is not None:
+            observation["product_economics"]["说明"] = (
+                "升级构建成功后获得质量增益，最多为1。质量影响使用份额和每次任务收入。"
+                "发布新版会替换旧版。审阅与整改按本模式的数据工作区规则进行。"
+            )
     if world.usage is not None:
         # The firm knows its own unit economics (§11.11).
         usage = world.usage

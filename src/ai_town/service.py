@@ -31,6 +31,7 @@ from .pressure import DEMAND_NOTE, PRESSURE_VERSION
 from .pressure import NOTE as PRESSURE_NOTE
 from .product_memory import MEMORY_VERSION, assemble
 from .production import EVOLUTION_VERSION
+from .real_agent import EXAMPLES, REAL_AGENT_VERSION, STAGES, stage_prompt, workspace_pack
 from .rulepack import digest
 from .settings import Settings
 from .shocks import SHOCK_VERSION, catalog_digest
@@ -75,6 +76,14 @@ def check_anonymity(scenario: Scenario) -> None:
     kernel = Kernel(scenario)
     world = kernel.world
     found = leaks(SYSTEM_PROMPT) + leaks(PROMPT_TEXTS)
+    if scenario.real_agent.enabled:
+        found += leaks(
+            [
+                workspace_pack().model_dump(by_alias=True),
+                EXAMPLES,
+                *(stage_prompt(stage) for stage in STAGES),
+            ]
+        )
     if scenario.product_memory.enabled and scenario.product_memory.reflection:
         found += leaks(REFLECTION_PROMPT)
     for org in scenario.organizations:
@@ -133,6 +142,7 @@ class TownService:
             source.update(path.relative_to(root).as_posix().encode())
             source.update(path.read_bytes())
         metadata = {
+            **({"real_agent_version": REAL_AGENT_VERSION} if scenario.real_agent.enabled else {}),
             **(
                 {"product_evolution_version": EVOLUTION_VERSION}
                 if scenario.product_evolution.enabled
@@ -268,6 +278,11 @@ class TownService:
                 )
             scenario = Scenario.model_validate(run["config"])
             if (
+                scenario.real_agent.enabled
+                and run["metadata"].get("real_agent_version") != REAL_AGENT_VERSION
+            ):
+                raise ConflictError("real_agent version changed; replay or create a new run")
+            if (
                 scenario.product_evolution.enabled
                 and run["metadata"].get("product_evolution_version") != EVOLUTION_VERSION
             ):
@@ -373,7 +388,13 @@ class TownService:
                     events = kernel.tick(agent)
                 except BudgetExceeded as error:
                     # The week is discarded; the run is marked invalid, never downgraded.
-                    self.store.set_status(run_id, "invalid", {"invalid_reason": str(error)})
+                    note = {"invalid_reason": str(error)}
+                    if scenario.real_agent.enabled:
+                        # Keep the paid workspace attempts even though this week is rolled back.
+                        note["uncommitted_workspace_calls"] = [
+                            e.model_dump() for e in kernel.events if e.kind == "workspace_call"
+                        ]
+                    self.store.set_status(run_id, "invalid", note)
                     raise ConflictError(f"run stopped and marked invalid: {error}") from error
                 revision = self.store.commit(
                     run_id,

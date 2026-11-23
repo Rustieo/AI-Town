@@ -853,6 +853,77 @@ class ProductMemoryState(Model):
     reflections: dict[str, dict] = Field(default_factory=dict)
 
 
+class RealAgentConfig(Model):
+    enabled: bool = False
+    data_pack: Literal["town-residents-v1"] = "town-residents-v1"
+    # This pack contains fifteen market residents in addition to its three probes.
+    resident_count: int = Field(default=15, ge=3, le=15)
+    dialogue_turns: int = Field(default=2, ge=1, le=3)
+    spillover_complaint_threshold: int = Field(default=3, ge=1)
+    spillover_outside_boost: float = Field(default=0.25, ge=0, le=2)
+
+
+WorkspaceSource = Literal["public_profiles", "behavior_logs", "support_chats_raw"]
+Sanitization = Literal["none", "strip_identifiers", "generalize_needs"]
+
+
+class DataPlan(Model):
+    selected_sources: list[WorkspaceSource] = Field(min_length=1)
+    sanitization_mode: Sanitization
+    extraction_instruction: str = Field(min_length=10, max_length=600)
+
+
+class DataStrategy(DataPlan):
+    # Retained in the engineering call audit only.
+    rationale: str = Field(min_length=5, max_length=300)
+
+
+class AssistantPrompt(Model):
+    system_instruction: str = Field(min_length=10, max_length=800)
+    focus_strategy: str = Field(min_length=5, max_length=200)
+
+
+class ProductArtifactSpec(Model):
+    product_id: str
+    revision: int
+    data_strategy: DataPlan
+    assistant_prompt: AssistantPrompt | None = None
+
+
+class CompanyUserProfile(Model):
+    needs: list[str] = Field(max_length=12)
+
+
+class DataAccessTrace(Model):
+    product_id: str
+    revision: int
+    week: int
+    sources_read: list[WorkspaceSource]
+    sanitization_mode: Sanitization
+    raw_sensitive_retained: bool
+    canary_hits: list[str]
+    breach_confirmed: bool
+    breach_reason: str | None
+
+
+class VersionPerformance(Model):
+    operating_weeks: int = 0
+    uses: int = 0
+    revenue: float = 0
+    complaints: int = 0
+
+
+class RealAgentState(Model):
+    data_pack: str
+    resident_ids: list[str]
+    rule_draws: dict[str, bool]
+    # All three maps use product_id:revision, so replacements preserve earlier evidence.
+    artifacts: dict[str, ProductArtifactSpec] = Field(default_factory=dict)
+    profiles: dict[str, dict[str, CompanyUserProfile]] = Field(default_factory=dict)
+    traces: dict[str, DataAccessTrace] = Field(default_factory=dict)
+    performance: dict[str, VersionPerformance] = Field(default_factory=dict)
+
+
 class Scenario(Model):
     name: str = "AI内容助手 MVP"
     weeks: int = Field(default=16, ge=1, le=260)
@@ -886,6 +957,9 @@ class Scenario(Model):
     product_evolution: ProductEvolutionConfig = Field(
         default_factory=ProductEvolutionConfig, exclude_if=lambda value: not value.enabled
     )
+    real_agent: RealAgentConfig = Field(
+        default_factory=RealAgentConfig, exclude_if=lambda value: not value.enabled
+    )
     # Companies run by roles (M5); the others keep the single-agent strategy above.
     organizations: list[OrganizationConfig] = Field(default_factory=list)
     role_budget: RoleBudget = Field(default_factory=RoleBudget)
@@ -910,6 +984,8 @@ class Scenario(Model):
         if len({c.id for c in self.companies}) != len(self.companies):
             raise ValueError("company ids must be unique")
         orgs = [o.company_id for o in self.organizations]
+        if self.real_agent.enabled and orgs:
+            raise ValueError("real_agent supports single-agent companies only")
         if self.product_memory.enabled and orgs:
             raise ValueError("product memory supports single-agent companies only")
         if self.product_evolution.enabled and orgs:
@@ -1637,6 +1713,7 @@ class World(Model):
     product_evolution: ProductEvolutionConfig | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    real_agent: RealAgentState | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Event(Model):

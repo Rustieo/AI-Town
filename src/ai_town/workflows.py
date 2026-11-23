@@ -280,6 +280,8 @@ def validate(
 ) -> None:
     company = world.companies[company_id]
     action, target = proposal.action, proposal.target_id
+    if world.real_agent is not None and action in {"test", "fix"}:
+        raise ValueError("test and fix are disabled in real_agent mode")
     if not company.active:
         raise ValueError("company has exited")
     if action in CONDUCT_ACTIONS:
