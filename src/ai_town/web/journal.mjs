@@ -71,7 +71,9 @@ function callsHTML(calls) {
 export function stepCard(step) {
   const roleId = step.role?.split(":").at(-1);
   const role = ROLES[roleId] ?? (roleId === "agent" ? "论坛代表" : roleId);
-  const mode = step.kind === "decision" ? "企业决策" : step.kind === "role_call"
+  const mode = step.kind === "workspace_call"
+    ? [step.stage === "profile" ? "画像提取" : ACTIONS[step.stage], step.product_id, step.resident_id].filter(Boolean).join(" · ")
+    : step.kind === "decision" ? "企业决策" : step.kind === "role_call"
     ? (protocols[step.protocol] ?? step.protocol) : "经营复盘";
   const action = step.output?.proposal?.action ?? step.output?.action;
   const title = action && !step.technical_failure ? ACTIONS[action] ?? action : mode;

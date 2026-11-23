@@ -94,7 +94,7 @@ class Store:
             ]
 
     def snapshot(self, run_id: str, week: int | None = None) -> World:
-        self.get(run_id)
+        run = self.get(run_id)
         with self.connect() as db:
             if week is None:
                 row = db.execute(
@@ -107,7 +107,9 @@ class Store:
                 ).fetchone()
             if row is None:
                 raise KeyError(f"snapshot week {week}")
-            return World.model_validate_json(row["state"])
+            return World.model_validate_json(
+                row["state"], context=run["metadata"].get("real_agent_version")
+            )
 
     def commit(
         self,
@@ -180,7 +182,7 @@ class Store:
                 f"""SELECT e.sequence,e.payload,v.view FROM events e
                     LEFT JOIN role_views v USING (run_id,event_id)
                     WHERE e.run_id=? AND e.sequence>?
-                    AND e.kind IN ('decision','role_call','product_memory_reflected')
+                    AND e.kind IN ('decision','role_call','product_memory_reflected','workspace_call')
                     AND CASE WHEN e.kind='role_call' AND json_extract(e.payload,'$.actor')='forum'
                         AND instr(json_extract(e.payload,'$.data.role'), ':') > 0
                         THEN json_extract(e.payload,'$.data.role') IN (?,?)

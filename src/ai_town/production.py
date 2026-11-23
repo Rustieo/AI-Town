@@ -314,11 +314,7 @@ class ProductionOperations:
         product = self.world.products[task.product_id]
         if self.world.real_agent is not None:
             trace = self.world.real_agent.traces[artifact_key(product)]
-            success = (
-                task.implemented_revision == trace.revision
-                and not trace.breach_confirmed
-                and not trace.canary_hits
-            )
+            success = task.implemented_revision == trace.revision and not trace.breach_confirmed
         else:
             success = (
                 task.implemented_revision == product.revision

@@ -18,6 +18,8 @@ import json
 # Keys in this order first; any other key keeps its place after them, before LAST.
 FIRST = (
     "rulebook",
+    "catalog",
+    "table_examples",
     "role",
     "organization",
     "company",

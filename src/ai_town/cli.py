@@ -307,8 +307,11 @@ def main():
             )
         artifact = service.export(run_id)
         failures = sum(
-            e["kind"] in {"decision", "role_call"}
-            and e["data"]["audit"].get("technical_failure", False)
+            (
+                e["kind"] in {"decision", "role_call"}
+                and e["data"]["audit"].get("technical_failure", False)
+            )
+            or (e["kind"] == "workspace_call" and e["data"]["output"] is None)
             for e in artifact["events"]
         )
         print(

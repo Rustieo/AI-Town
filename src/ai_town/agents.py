@@ -85,7 +85,7 @@ class Decision:
 class Agent(Protocol):
     def decide(self, observation: dict) -> Decision: ...
 
-    def workspace_output(self, stage: str, view: dict, attempts: list[dict]): ...
+    def workspace_output(self, stage: str, view: dict, audit: dict): ...
 
 
 class RuleAgent:
@@ -95,9 +95,10 @@ class RuleAgent:
     provider = "rules"
     policy_version = "rules-v4-integrity"
 
-    def workspace_output(self, stage, view, attempts):
+    def workspace_output(self, stage, view, audit):
         from .real_agent import rule_output
 
+        audit["provider"] = self.provider
         return rule_output(stage, view)
 
     def decide(self, observation: dict) -> Decision:
@@ -338,9 +339,18 @@ class DeepSeekAgent:
         self.transport = transport
         self.guard = guard
 
-    def workspace_output(self, stage, view, attempts):
+    def workspace_output(self, stage, view, audit):
         from .real_agent import STAGES, stage_prompt
 
+        thinking = thinking_for(self.settings, [] if stage == "profile" else [stage])
+        if stage == "profile" and thinking is None:
+            thinking = "disabled"
+        audit.update(
+            provider=self.settings.provider,
+            model=self.settings.model,
+            model_request=request_version(self.settings),
+            thinking=thinking or "provider_default",
+        )
         result, _ = complete(
             replace(self.settings, web_search=False),
             self.settings.model,
@@ -349,8 +359,8 @@ class DeepSeekAgent:
             STAGES[stage][1],
             self.guard,
             self.transport,
-            thinking_for(self.settings, triggers(view)),
-            attempts=attempts,
+            thinking,
+            attempts=audit["attempts"],
         )
         return result
 

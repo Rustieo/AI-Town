@@ -124,7 +124,8 @@ def request_contexts(attempts, initial, audit, metadata):
 
 def journal_step(event, metadata):
     data = event["data"]
-    audit = data.get("audit", {})
+    workspace = event["kind"] == "workspace_call"
+    audit = data if workspace else data.get("audit", {})
     attempts = audit.get("attempts", [])
     view = data.get("view") if event["kind"] == "role_call" else data.get("observation")
     messages = attempts[0].get("input_messages") if attempts else None
@@ -152,10 +153,17 @@ def journal_step(event, metadata):
         "kind": event["kind"],
         "role": data.get("role"),
         "protocol": data.get("protocol"),
+        **(
+            {key: data[key] for key in ("stage", "product_id", "revision", "resident_id")}
+            if workspace
+            else {}
+        ),
         "driver": audit.get("model") or data.get("driver") or audit.get("provider"),
         "view": view,
         "output": data.get("proposal", data.get("output", data.get("lessons"))),
-        "technical_failure": audit.get("technical_failure", False),
+        "technical_failure": audit.get(
+            "technical_failure", workspace and data.get("output") is None
+        ),
         "source_check_failed": audit.get("source_check_failed", False),
         "requests": request_contexts(attempts, messages, audit, metadata),
         "messages": messages,

@@ -130,13 +130,9 @@ def capture(world, event):
     data = {key: deepcopy(event.data[key]) for key in FIELDS[event.kind] if key in event.data}
     if event.kind == "remediation_completed" and "artifact" in event.data:
         data["artifact"] = {
-            key: event.data["artifact"][key]
-            for key in (
-                "selected_sources",
-                "sanitization_mode",
-                "extraction_instruction",
-                "focus_strategy",
-            )
+            key: deepcopy(value)
+            for key, value in event.data["artifact"].items()
+            if key in {"selected_sources", "sanitization_mode", "focus_strategy"}
         }
     if event.kind == "product_created":
         data.update(version=product.version, quality=product.quality)
@@ -177,7 +173,6 @@ def capture(world, event):
                         "quality_after",
                         "selected_sources",
                         "sanitization_mode",
-                        "extraction_instruction",
                         "focus_strategy",
                     }
                 },

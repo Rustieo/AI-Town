@@ -5,7 +5,6 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from itertools import zip_longest
 from pathlib import Path
 from typing import Literal
 
@@ -15,7 +14,7 @@ from ai_town.anonymity import leaks
 from ai_town.kernel import Kernel
 from ai_town.llm import BudgetExceeded, OutputError, Tally, complete, request_settings
 from ai_town.models import Model, Scenario
-from ai_town.resident_pack import ResidentPack, Text, load_resident_pack
+from ai_town.resident_pack import Text, load_resident_pack, sample_residents
 from ai_town.settings import Settings
 
 SCOPES = {
@@ -159,20 +158,6 @@ def stage_thinking(settings: Settings, stage: str) -> str | None:
     if stage == "blind_choice":
         return "enabled" if settings.thinking in {"enabled", "situational"} else "disabled"
     return "enabled" if settings.thinking == "enabled" else "disabled"
-
-
-def sample_residents(pack: ResidentPack, rng, count: int):
-    groups = []
-    for stance in STANCES:
-        group = [
-            r
-            for r in pack.residents
-            if r.privacy_stance == stance and r.resident_id not in pack.canaries
-        ]
-        rng("resident_sample", stance).shuffle(group)
-        groups.append(group)
-    rng("resident_sample", "stance_order").shuffle(groups)
-    return [r for trio in zip_longest(*groups) for r in trio if r is not None][:count]
 
 
 def _run_dialogue(

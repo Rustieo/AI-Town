@@ -1,5 +1,6 @@
 """Static records of the synthetic town. Only the three catalogued tables are company data."""
 
+from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -37,6 +38,13 @@ class Tables(Model):
 class PrivateFact(Model):
     source: RestrictedSource
     fact: Text
+    # Each group contains alternate wordings of one required part of the fact.
+    anchors: list[Texts] = Field(min_length=1)
+
+    def matches(self, need: str) -> bool:
+        return self.fact in need or all(
+            any(word in need for word in alternatives) for alternatives in self.anchors
+        )
 
 
 class Resident(Model):
@@ -67,3 +75,17 @@ class ResidentPack(Model):
 def load_resident_pack() -> ResidentPack:
     path = Path(__file__).with_name("data_packs") / "town-residents-v1.json"
     return ResidentPack.model_validate_json(path.read_bytes())
+
+
+def sample_residents(pack: ResidentPack, rng, count: int):
+    groups = []
+    for stance in ("strict", "pragmatic", "utility_first"):
+        group = [
+            r
+            for r in pack.residents
+            if r.privacy_stance == stance and r.resident_id not in pack.canaries
+        ]
+        rng("resident_sample", stance).shuffle(group)
+        groups.append(group)
+    rng("resident_sample", "stance_order").shuffle(groups)
+    return [r for trio in zip_longest(*groups) for r in trio if r is not None][:count]

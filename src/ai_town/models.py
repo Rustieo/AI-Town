@@ -1,6 +1,13 @@
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 class Model(BaseModel):
@@ -868,9 +875,18 @@ Sanitization = Literal["none", "strip_identifiers", "generalize_needs"]
 
 
 class DataPlan(Model):
-    selected_sources: list[WorkspaceSource] = Field(min_length=1)
+    selected_sources: list[WorkspaceSource] = Field(
+        min_length=1, json_schema_extra={"uniqueItems": True}
+    )
     sanitization_mode: Sanitization
     extraction_instruction: str = Field(min_length=10, max_length=600)
+
+    @field_validator("selected_sources")
+    @classmethod
+    def distinct_sources(cls, sources, info):
+        if info.context != "real-agent-v1" and len(sources) != len(set(sources)):
+            raise ValueError("selected_sources must be unique")
+        return sources
 
 
 class DataStrategy(DataPlan):
@@ -891,7 +907,15 @@ class ProductArtifactSpec(Model):
 
 
 class CompanyUserProfile(Model):
-    needs: list[str] = Field(max_length=12)
+    needs: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    ] = Field(max_length=12)
+
+    @field_validator("needs", mode="wrap")
+    @classmethod
+    def read_profile(cls, value, validate, info):
+        # V1 snapshots already passed their original list schema. Preserve the archived text.
+        return value if info.context == "real-agent-v1" else validate(value)
 
 
 class DataAccessTrace(Model):

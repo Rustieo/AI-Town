@@ -382,7 +382,11 @@ def company_observation(
             "note": WORKSPACE_NOTE,
             "catalog": workspace_pack().catalog,
             "artifacts": {
-                p.id: {"revision": p.revision, **summary(spec)}
+                p.id: {
+                    "revision": p.revision,
+                    **summary(spec),
+                    "extraction_instruction": spec.data_strategy.extraction_instruction,
+                }
                 for p in current
                 if (spec := world.real_agent.artifacts.get(artifact_key(p)))
             },
@@ -410,6 +414,7 @@ def company_observation(
             "费用和团队时间都应计入取舍；没有值得执行的动作时wait仍持续经营。",
         }
         if world.real_agent is not None:
+            del observation["product_economics"]["repair_quality_gain"]
             observation["product_economics"]["说明"] = (
                 "升级构建成功后获得质量增益，最多为1。质量影响使用份额和每次任务收入。"
                 "发布新版会替换旧版。审阅与整改按本模式的数据工作区规则进行。"
