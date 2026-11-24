@@ -352,7 +352,7 @@ def test_mode_guards_metadata_and_budget_during_profile_retry(tmp_path):
     check_anonymity(s)
     run = service.create(s)
     rid = run["id"]
-    assert run["metadata"]["real_agent_version"] == "real-agent-v5"
+    assert run["metadata"]["real_agent_version"] == "real-agent-v6"
     with pytest.raises(ConflictError, match="budget"):
         service.advance(rid, 30)
     saved = service.store.get(rid)
@@ -365,6 +365,22 @@ def test_mode_guards_metadata_and_budget_during_profile_retry(tmp_path):
     service.store.set_status(rid, "ready", {"real_agent_version": "旧版"})
     with pytest.raises(ConflictError, match="real_agent version"):
         service.advance(rid, 1)
+
+
+def test_saved_guidance_without_pack_remains_readable_but_cannot_advance(tmp_path):
+    service = TownService(Settings(database=str(tmp_path / "archive.db")))
+    s = scenario()
+    run = service.create(s)
+    # Reproduce a configuration that v5 accepted, along with its original world.
+    s.guidance.enabled = True
+    metadata = {**run["metadata"], "real_agent_version": "real-agent-v5"}
+    service.store.create("v5", s, metadata, Kernel(s).world)
+    saved = service.export("v5")["run"]
+    assert Scenario.from_run(saved) == s
+    with pytest.raises(ValueError, match="written guidance"):
+        Scenario.model_validate(saved["config"])
+    with pytest.raises(ConflictError, match="real_agent version"):
+        service.advance("v5", 1)
 
 
 @pytest.mark.parametrize(

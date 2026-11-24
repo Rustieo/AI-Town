@@ -99,7 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/runs/{run_id}/companies/{company_id}/observation")
     def observation(run_id: str, company_id: str):
-        scenario = Scenario.model_validate(service.store.get(run_id)["config"])
+        scenario = Scenario.from_run(service.store.get(run_id))
         world = service.store.snapshot(run_id)
         result = company_observation(
             world,
@@ -116,7 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/runs/{run_id}/companies/{company_id}/roles/{role_id}/observation")
     def role_observation(run_id: str, company_id: str, role_id: str):
         """What one role of a multi-role company sees this week (§7.4)."""
-        scenario = Scenario.model_validate(service.store.get(run_id)["config"])
+        scenario = Scenario.from_run(service.store.get(run_id))
         if scenario.organization(company_id) is None or role_id not in ROLE_ORDER:
             raise KeyError(role_id)
         kernel = Kernel(scenario, service.store.snapshot(run_id))

@@ -28,7 +28,7 @@ from .resident_pack import load_resident_pack, sample_residents
 from .residents import trial
 from .workflows import product_line
 
-REAL_AGENT_VERSION = "real-agent-v5"
+REAL_AGENT_VERSION = "real-agent-v6"
 NOTE = (
     "本模式的研发流程为 develop 或 upgrade → design → prepare_data → build。数据准备时制定画像策略，"
     "构建时编写线上助手指令。可选 review 对照授权目录审阅，pilot 灰度，release 发布。"
@@ -486,9 +486,6 @@ class RealAgentOperations:
                 pack.canaries.get(rid),
                 brands,
                 self.scenario.real_agent.dialogue_turns,
-                self.rng("resident_correction", rid, week=0).choice(
-                    residents[rid].hard_constraints
-                ),
                 stopped,
             )
 

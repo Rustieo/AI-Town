@@ -281,7 +281,7 @@ class TownService:
                     f"run was created with schema {saved_schema}; current schema is "
                     f"{SCHEMA_VERSION}. Replay it or create a new run"
                 )
-            scenario = Scenario.model_validate(run["config"])
+            scenario = Scenario.from_run(run)
             if (
                 scenario.real_agent.enabled
                 and run["metadata"].get("real_agent_version") != REAL_AGENT_VERSION

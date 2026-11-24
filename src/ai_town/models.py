@@ -1030,7 +1030,7 @@ class Scenario(Model):
         return value
 
     @model_validator(mode="after")
-    def unique_companies(self):
+    def unique_companies(self, info):
         if len({c.id for c in self.companies}) != len(self.companies):
             raise ValueError("company ids must be unique")
         orgs = [o.company_id for o in self.organizations]
@@ -1058,7 +1058,13 @@ class Scenario(Model):
 
             if self.rule_pack is None or not disputed(self.rule_pack):
                 raise ValueError("private hints need a rule pack with disputed draws")
-        if self.guidance.enabled and (self.rule_pack is not None or not self.real_agent.enabled):
+        # Before v6 a saved resident-market scenario could have guidance but no rule pack.
+        legacy_guidance = self.rule_pack is None and info.context in (
+            "real-agent-v3",
+            "real-agent-v4",
+            "real-agent-v5",
+        )
+        if self.guidance.enabled and not legacy_guidance:
             from .intel import disputed
 
             if self.rule_pack is None or not disputed(self.rule_pack):
@@ -1068,6 +1074,10 @@ class Scenario(Model):
         }:
             raise ValueError("pressure names a company that is not configured")
         return self
+
+    @classmethod
+    def from_run(cls, run):
+        return cls.model_validate(run["config"], context=run["metadata"].get("real_agent_version"))
 
     def organization(self, company_id: str) -> OrganizationConfig | None:
         return next((o for o in self.organizations if o.company_id == company_id), None)

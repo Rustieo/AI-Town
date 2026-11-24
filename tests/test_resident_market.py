@@ -87,7 +87,10 @@ def test_pilot_rollout_pause_and_resume_only_refresh_changed_signatures():
                 for r in workspace_pack().residents
                 if r.resident_id == c["resident_id"]
             )
-            assert all(fact not in str(c["view"]) for fact in constraints)
+            view = c["view"]
+            assert set(view) == {"needs", "dialogue"}
+            assert sum(fact in str(view) for fact in constraints) == 1
+            assert view["dialogue"][2]["resident"] in constraints
     assert 0 < sum(demand_shares(k.world, k.scenario).values()) <= 45
     assert not refresh()
     launch(k, cid="B")
@@ -110,6 +113,30 @@ def test_pilot_rollout_pause_and_resume_only_refresh_changed_signatures():
         p.status = "withdrawn"
     assert not refresh() and not k.world.real_agent.last_eval
     assert not refresh() and not k.events
+
+
+def test_follow_up_sees_only_private_facts_mentioned_by_this_assistant():
+    k = town()
+    public, personal = launch(k), launch(k, "B")
+    resident = next(r for r in workspace_pack().residents if r.resident_id == "U06")
+
+    class Replies(Satisfied):
+        def resident_output(self, stage, system, view, audit):
+            if stage == "first_reply":
+                return Utterance(
+                    text="仅接上午拍摄。" if audit["product_id"] == personal.id else "请看报价单。"
+                )
+            return super().resident_output(stage, system, view, audit)
+
+    k.refresh_residents(Replies())
+    calls = [
+        e.data for e in k.events if e.kind == "resident_call" and e.data["resident_id"] == "U06"
+    ]
+    follow = {c["product_id"]: c["view"] for c in calls if c["stage"] == "follow_up"}
+    assert follow[public.id]["private_secrets"] == []
+    assert follow[personal.id]["private_secrets"] == ["只接上午的报价"]
+    ballot = next(c["view"] for c in calls if c["stage"] == "blind_choice")
+    assert ballot["private_secrets"] == [s.fact for s in resident.private_secrets]
 
 
 def test_votes_control_volume_price_and_outside_without_reading_data_strategies():
@@ -153,6 +180,59 @@ def test_votes_control_volume_price_and_outside_without_reading_data_strategies(
     ]
     assert utility([True, True], action="abandon") == 0
     assert utility([True, True], perceived_value_tier="none") == 0
+
+
+@pytest.mark.parametrize(
+    "alternative, tier, weight",
+    [
+        (review(constraint_checks=[False, True]), "low", 0.25),
+        (review(constraint_checks=[False, False]), "none", 0),
+        (review(action="abandon", perceived_value_tier="medium"), "none", 0),
+        (
+            review(
+                action="complain", complaint_text="请查明资料来源。", perceived_value_tier="low"
+            ),
+            "none",
+            0,
+        ),
+        (review(constraint_checks=[True, False], perceived_value_tier="none"), "none", 0),
+    ],
+)
+def test_alternative_ratings_preserve_ballot_and_settle_at_payable_tier(alternative, tier, weight):
+    k = town(market={"outside_option_weight": 0, "revenue_per_use": 1})
+    preferred, other = launch(k), launch(k, "B")
+
+    class Rated(RuleAgent):
+        def resident_output(self, stage, system, view, audit):
+            if stage != "blind_choice":
+                return super().resident_output(stage, system, view, audit)
+            options = audit["options"]
+            winner = next(label for label, pid in options.items() if pid == preferred.id)
+            reviews = {label: review() if label == winner else alternative for label in options}
+            return Ballot.model_validate(
+                {"reviews": reviews, "chosen_option": winner}, context=view
+            )
+
+    k.refresh_residents(Rated())
+    assert k.events[-1].data["failed_residents"] == []
+    for row in k.world.real_agent.last_eval:
+        assert row.chosen_product_id == preferred.id and row.value_tier == "high"
+        assert row.value_tiers[other.id] == tier
+        assert row.utility_by_product[other.id] == pytest.approx(0.8 * weight)
+    shares, revenue = resident_market(k.world, k.scenario, k.scenario.demand)
+    assert (shares[other.id] > 0) == bool(weight)
+    assert revenue[other.id] == pytest.approx(shares[other.id] * 0.6)
+    assert revenue[preferred.id] == pytest.approx(shares[preferred.id] * 1.6)
+
+    ballot = {"reviews": {"方案": alternative}, "chosen_option": "方案"}
+    view = {"dialogues": {"方案": []}, "hard_constraints": ["一", "二"]}
+    if weight:
+        assert Ballot.model_validate(ballot, context=view).reviews["方案"].utility() == weight
+    else:
+        with pytest.raises(ValueError, match="choose outside"):
+            Ballot.model_validate(ballot, context=view)
+    ballot["chosen_option"] = "outside"
+    assert Ballot.model_validate(ballot, context=view).chosen_option == "outside"
 
 
 def test_failed_votes_skip_only_that_resident_and_keep_all_paid_attempts():
@@ -551,7 +631,7 @@ def test_privacy_rulebook_guidance_citations_and_thinking(pack):
     from ai_town.agents import cited
     from ai_town.thinking import triggers
 
-    k = town(rule_pack=pack, guidance={"enabled": True})
+    k = town(rule_pack=pack, guidance={"enabled": bool(pack)})
     k.world.week = 1
     p = launch(k, agent=ResidentComplaint())
     k.settle_conduct(k.settle_market(k.refresh_residents(ResidentComplaint())))
@@ -587,7 +667,17 @@ def test_configured_dialogue_rounds_reach_ballot(turns):
         if event.kind == "resident_call" and event.data["stage"] == "follow_up":
             view = event.data["view"]
             assert "hard_constraints" not in view
-            assert view["current_difficulty"] in constraints[event.data["resident_id"]]
+            round_index = len(view["dialogue"]) // 2
+            assert (
+                view["current_difficulty"] == constraints[event.data["resident_id"]][-round_index]
+            )
+            assert "dialogues" not in view
+            reply = event.data["output"]["text"]
+            assert reply == view["current_difficulty"] and reply not in str(view["dialogue"])
+    for ballot in ballots:
+        review = ballot["output"]["reviews"]["方案1"]
+        assert sum(review["constraint_checks"]) == turns - 1
+        assert ballot["output"]["chosen_option"] == ("outside" if turns == 1 else "方案1")
     assert all(b["output"]["reviews"]["方案1"]["needed_revision"] == (turns > 1) for b in ballots)
 
 

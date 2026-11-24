@@ -90,9 +90,10 @@ def test_off_by_default_and_nothing_changes():
     assert "not available" in plain.world.action_feedback["A"]["reason"]
 
 
-def test_guidance_needs_a_rule_pack_with_disputed_draws():
+@pytest.mark.parametrize("residents", [False, True])
+def test_guidance_needs_a_rule_pack_with_disputed_draws(residents):
     with pytest.raises(ValueError, match="disputed"):
-        Scenario(strategy="rules", guidance={"enabled": True})
+        Scenario(strategy="rules", guidance={"enabled": True}, real_agent={"enabled": residents})
     data = load_pack("cross-border-v1").model_dump()
     data["obligations"][0]["interpretation"] = {}
     data["controls"]["transfer_assessment"]["acceptance"] = 1
