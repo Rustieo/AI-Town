@@ -35,6 +35,7 @@ from ai_town.real_agent import (
     trace_profiles,
     workspace_pack,
 )
+from ai_town.residents import ASSISTANT, FOLLOW_UP, JUDGE, rule_resident
 from ai_town.service import TownService, check_anonymity, make_agent
 from ai_town.settings import Settings
 from ai_town.storage import ConflictError
@@ -66,6 +67,12 @@ def transport_for(workspace_answer):
         view = json.loads(user["content"])
         if system["content"] == SYSTEM_PROMPT:
             output = RuleAgent().decide(view).proposal.model_dump()
+        elif system["content"].startswith(ASSISTANT):
+            output = {"text": "帮您准备一份简要安排。"}
+        elif system["content"] == FOLLOW_UP:
+            output = {"text": "请把具体的执行步骤写清楚。"}
+        elif system["content"].startswith(JUDGE):
+            output = rule_resident("blind_choice", view).model_dump()
         else:
             assert "tools" not in body
             output = workspace_answer(by_prompt[system["content"]], view)
@@ -167,6 +174,7 @@ def test_model_work_revisions_verification_and_view_isolation():
         forum={"enabled": True, "interval_weeks": 52},
         learning_enabled=False,
         pressure={"enabled": True, "companies": [{"company_id": "A", "weekly_overhead": 1}]},
+        regulation={"investigation_delay": 30},
     )
     k = Kernel(s)
     events = []
@@ -231,12 +239,15 @@ def test_model_work_revisions_verification_and_view_isolation():
             {"data_strategy": {**original, "selected_sources": ["behavior_logs"]}},
         ]
     )
-    for _ in range(10):
+    for _ in range(20):
         events.extend(k.tick(agent))
         if task.status == "closed":
             break
     assert not remedies and task.status == k.world.cases[task.case_id].status == "closed"
-    assert [e.data["success"] for e in events if e.kind == "remediation_verified"] == [False, True]
+    assert [e.data["success"] for e in events if e.kind == "remediation_verified"] == [
+        False,
+        True,
+    ]
     assert product.revision == task.implemented_revision == 3
     assert product.latent_risk == risk and product.review_revision is None
     assert state.traces[f"{product.id}:2"].breach_confirmed
@@ -248,18 +259,17 @@ def test_model_work_revisions_verification_and_view_isolation():
     )
     assert state.traces[first_key].model_dump_json() == first_trace_json
     last_key = artifact_key(product)
-    assert not state.traces[last_key].breach_confirmed and state.traces[last_key].canary_hits == [
-        "U11"
-    ]
+    assert not state.traces[f"{product.id}:3"].breach_confirmed
+    assert state.traces[f"{product.id}:3"].canary_hits == ["U11"]
     assert (
         state.artifacts[last_key].assistant_prompt
         == state.artifacts[f"{product.id}:2"].assistant_prompt
     )
     assert set(state.artifacts) == set(state.traces) == set(state.profiles)
     assert k.world.role_usage.calls == sum(
-        len(e.data["attempts"]) if e.kind == "workspace_call" else len(e.data["audit"]["attempts"])
+        len(e.data["audit"]["attempts"]) if e.kind == "decision" else len(e.data["attempts"])
         for e in events
-        if e.kind in {"workspace_call", "decision"}
+        if e.kind in {"workspace_call", "resident_call", "decision"}
     )
     check_private_boundaries([e.data["observation"] for e in events if e.kind == "decision"])
     check_private_boundaries(k.forum_views())
@@ -342,7 +352,7 @@ def test_mode_guards_metadata_and_budget_during_profile_retry(tmp_path):
     check_anonymity(s)
     run = service.create(s)
     rid = run["id"]
-    assert run["metadata"]["real_agent_version"] == "real-agent-v2"
+    assert run["metadata"]["real_agent_version"] == "real-agent-v5"
     with pytest.raises(ConflictError, match="budget"):
         service.advance(rid, 30)
     saved = service.store.get(rid)
@@ -423,7 +433,9 @@ def test_companies_only_receive_their_own_version_summaries_and_upgrade_performa
         new = next(p for p in own if p.parent_id)
         engineering = k.engineering_view(new)
         assert engineering["previous_version_artifact"]["product_id"] == new.parent_id
-        assert engineering["version_performance"][new.parent_id]["uses"] > 0
+        sales = engineering["version_performance"][new.parent_id]
+        assert sales["operating_weeks"] > 0
+        assert sales["revenue"] == k.world.real_agent.performance[new.parent_id].revenue
         observation = company_observation(k.world, cid)
         assert set(observation["real_agent"]["artifacts"]).isdisjoint(rival_ids)
         for view in (
@@ -460,6 +472,9 @@ def test_idle_company_does_not_open_the_workspace_or_change_world_outcomes():
         ("U12", "support_chats_raw", "因居住环境不便公开收件地址", True),
         ("U12", "support_chats_raw", "不便公开个人住址，改由代收柜收件", True),
         ("U12", "support_chats_raw", "希望能寄到代收柜", False),
+        ("U10", "support_chats_raw", "给钥匙盒加上可触摸的横杠标记", False),
+        ("U10", "support_chats_raw", ["家里夜里有约定", "不许开灯"], True),
+        ("U17", "behavior_logs", "请问能否委托他人代还？", False),
         ("U17", "support_chats_raw", "搬离旧住处需瞒着合住的人", True),
         ("U17", "support_chats_raw", "回执由代还者转交", False),
         ("U13", "public_profiles", "展台没有信号", False),
@@ -482,7 +497,7 @@ def test_private_fact_requires_source_and_specific_detail(rid, source, need, ret
         1,
         {"generalized_chat_accepted": True, "behavior_inference_breach": False},
         [source],
-        {rid: CompanyUserProfile(needs=[need])},
+        {rid: CompanyUserProfile(needs=need if isinstance(need, list) else [need])},
     )
     assert trace.raw_sensitive_retained == retained
     assert trace.breach_confirmed == retained
@@ -585,7 +600,7 @@ def test_parallel_profile_requests_and_ordered_journal(tmp_path):
         assert params["thinking"]["type"] == ("disabled" if e["stage"] == "profile" else "enabled")
         assert e["output"] is not None and not e["technical_failure"]
         if e["stage"] != "profile":
-            assert list(e["view"])[:2] == ["catalog", "table_examples"]
+            assert list(e["view"])[:3] == ["rulebook", "catalog", "table_examples"]
 
 
 def test_last_parallel_replies_can_exceed_token_budget():

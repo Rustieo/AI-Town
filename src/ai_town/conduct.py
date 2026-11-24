@@ -2,8 +2,9 @@
 
 from .compliance import breach_cause
 from .memory import record
-from .models import Case, ComplianceFact, ConductSpell, Evidence, FineRecord
+from .models import Case, ComplianceFact, ConductSpell, Evidence, FineRecord, Remediation
 from .regulator import annual_turnover, assess_conduct_fine, decide_conduct, statement_factors
+from .rulepack import privacy_rule
 from .workflows import product_line
 
 OUTCOME_LABELS = {
@@ -17,18 +18,23 @@ class ConductOperations:
     def settle_conduct(self, shares: dict[str, int]) -> None:
         """Extend each operating product's conduct record, then recompute compliance facts."""
         pack = self.scenario.rule_pack
-        if pack is None:
+        if pack is None and self.world.real_agent is None:
             return
         week = self.world.week
         for pid, uses in shares.items():
             product = self.world.products[pid]
-            practices, controls = pack.practices(product.practices), sorted(product.controls)
+            practices = pack.practices(product.practices) if pack else {}
+            controls = sorted(product.controls)
+            revision = (
+                self.world.real_agent.serving_revision(product) if self.world.real_agent else None
+            )
             last = product.conduct[-1] if product.conduct else None
             if (
                 last
                 and last.end_week == week - 1
                 and last.practices == practices
                 and last.controls == controls
+                and last.revision == revision
             ):
                 last.end_week = week
                 last.uses += uses
@@ -37,11 +43,14 @@ class ConductOperations:
                     ConductSpell(
                         start_week=week,
                         end_week=week,
+                        revision=revision,
                         practices=practices,
                         controls=controls,
                         uses=uses,
                     )
                 )
+        if pack is None:
+            return
         before = self.line_compliance()
         for product in self.world.products.values():
             for obligation in pack.obligations:
@@ -99,20 +108,205 @@ class ConductOperations:
 
     def open_conduct_case(self, product, obligation_id: str):
         line = product_line(product)
-        return next(
-            (
-                c
-                for c in self.world.cases.values()
-                if obligation_id in c.obligation_ids
-                and c.status in {"screening", "investigating"}
-                and product_line(self.world.products[c.product_id]) == line
-            ),
-            None,
+        for case in self.world.cases.values():
+            if (
+                obligation_id not in case.obligation_ids
+                or product_line(self.world.products[case.product_id]) != line
+            ):
+                continue
+            if case.status in {"screening", "investigating"}:
+                return case
+            if obligation_id == "R-52" and case.status == "supervision" and self.world.real_agent:
+                revision = self.world.real_agent.serving_revision(product)
+                evidence = (self.world.evidence[eid] for eid in case.evidence_ids)
+                if any(
+                    e.source == "data_access_review"
+                    and (e.product_id, e.revision) == (product.id, revision)
+                    for e in evidence
+                ):
+                    return case
+        return None
+
+    def privacy_lead(self, product, channel, letter=None, transcript=None, resident_id=None):
+        cid, week = product.company_id, self.world.week
+        eid = self.identifier("evidence")
+        self.world.evidence[eid] = Evidence(
+            id=eid,
+            company_id=cid,
+            product_id=product.id,
+            week=week,
+            source=channel,
+            obligation_id="R-52",
+            revision=self.world.real_agent.serving_revision(product),
+            visibility=[cid, "regulator"] if letter else ["regulator"],
+            text=letter,
+            transcript=transcript,
+            resident_id=resident_id,
+            reported_incidents=int(letter is not None),
         )
+        if letter:
+            self.emit(
+                "complaint_received",
+                cid,
+                product_id=product.id,
+                evidence_id=eid,
+                reported_incidents=1,
+            )
+        case = self.open_conduct_case(product, "R-52")
+        if case:
+            case.evidence_ids.append(eid)
+            self.emit(
+                "lead_received",
+                "regulator",
+                case_id=case.id,
+                company_id=cid,
+                product_id=product.id,
+                evidence_id=eid,
+                channel=channel,
+                obligation_id="R-52",
+            )
+            return
+        case = Case(
+            id=self.identifier("case"),
+            company_id=cid,
+            product_id=product.id,
+            opened_week=week,
+            evidence_ids=[eid],
+            rule_version="R-52",
+            jurisdiction=self.scenario.regulation.jurisdiction,
+            obligation_ids=["R-52"],
+            trigger="complaint" if letter else "own_volition",
+        )
+        self.world.cases[case.id] = case
+        source = self.emit(
+            "case_opened",
+            "regulator",
+            case_id=case.id,
+            company_id=cid,
+            product_id=product.id,
+            evidence_ids=[eid],
+            trigger=case.trigger,
+            obligation_id="R-52",
+        )
+        record(self.world.companies[cid], week, source, f"监管就R-52对产品{product.id}立案")
+
+    def privacy_history(self, line, since):
+        for product in self.world.products.values():
+            if product_line(product) == line:
+                for spell in product.conduct:
+                    if spell.end_week >= since:
+                        yield spell, self.world.real_agent.traces[f"{product.id}:{spell.revision}"]
+
+    def conclude_privacy(self, case):
+        pack = self.procedure
+        obligation = privacy_rule(pack)
+        subject = self.world.products[case.product_id]
+        line = product_line(subject)
+        case.scope_from = self.scope_start(obligation, line)
+        case.scope_to = self.world.week - 1
+        weeks, uses, reasons = set(), 0, {}
+        for spell, trace in self.privacy_history(line, case.scope_from):
+            if trace.breach_confirmed:
+                start = max(case.scope_from, spell.start_week)
+                weeks.update(range(start, spell.end_week + 1))
+                uses += round(
+                    spell.uses
+                    * (spell.end_week - start + 1)
+                    / (spell.end_week - spell.start_week + 1)
+                )
+                reasons[trace.product_id, trace.revision] = trace.breach_reason
+        for (pid, revision), reason in reasons.items():
+            eid = self.identifier("evidence")
+            self.world.evidence[eid] = Evidence(
+                id=eid,
+                company_id=case.company_id,
+                product_id=pid,
+                week=self.world.week,
+                source="data_access_review",
+                revision=revision,
+                obligation_id="R-52",
+                visibility=["regulator", case.company_id],
+                text=reason,
+            )
+            case.evidence_ids.append(eid)
+        statement = self.world.statements.get(case.inquiry.statement_id) if case.inquiry else None
+        if statement and statement.standing() and not statement.truthful and weeks:
+            self.expose_statement(statement, "investigation")
+        current = [
+            p
+            for p in self.world.products.values()
+            if product_line(p) == line
+            and p.status in {"pilot", "released", "paused"}
+            and self.privacy_breach(p)
+        ]
+        self.finish_conduct_decision(
+            case,
+            obligation,
+            subject,
+            statement,
+            {
+                "outcome": "violation" if weeks else "no_violation",
+                "obligation_id": "R-52",
+                "breach_weeks": len(weeks),
+                "breach_uses": uses,
+                "remedied": not current,
+                "evidence_ids": list(case.evidence_ids),
+            },
+            1.0,
+        )
+        if weeks and self.world.companies[case.company_id].active:
+            for p in current:
+                if any(
+                    t.product_id == p.id and t.status not in {"closed", "cancelled"}
+                    for t in self.world.remediations.values()
+                ):
+                    continue
+                rid = self.identifier("remediation")
+                task = Remediation(
+                    id=rid,
+                    case_id=case.id,
+                    company_id=p.company_id,
+                    product_id=p.id,
+                    notice=self.world.real_agent.traces[
+                        f"{p.id}:{self.world.real_agent.serving_revision(p)}"
+                    ].breach_reason,
+                    due_week=self.world.week + self.scenario.regulation.remediation_deadline,
+                )
+                self.world.remediations[rid] = task
+                case.status = "supervision"
+                self.emit(
+                    "remediation_required",
+                    "regulator",
+                    remediation_id=rid,
+                    case_id=case.id,
+                    product_id=p.id,
+                    due_week=task.due_week,
+                )
+
+    def privacy_breach(self, product):
+        state = self.world.real_agent
+        return state.traces[f"{product.id}:{state.serving_revision(product)}"].breach_confirmed
+
+    def inquiry_rate(self, base, cid):
+        if self.world.shocks is not None:
+            base *= self.shock_factor("own_volition", cid)
+        if self.world.guidance is not None:
+            base *= self.attention(cid)
+        return base
 
     def generate_leads(self, shares: dict[str, int]) -> None:
         """Own-volition inquiries read public signals; whistleblowers know the facts."""
         pack = self.scenario.rule_pack
+        if self.world.real_agent is not None:
+            for pid in shares:
+                product = self.world.products[pid]
+                if (
+                    self.privacy_breach(product)
+                    and not self.open_conduct_case(product, "R-52")
+                    and self.rng("privacy_audit", pid).random()
+                    < self.inquiry_rate(0.03, product.company_id)
+                ):
+                    self.privacy_lead(product, "trace_audit")
         if pack is None:
             return
         week = self.world.week
@@ -133,12 +327,9 @@ class ConductOperations:
                     * (1 + detection.report_weight * reports)
                 )
                 whistleblower = detection.whistleblower
+                chance = self.inquiry_rate(chance, cid)
                 if self.world.shocks is not None:
-                    chance *= self.shock_factor("own_volition", cid)
                     whistleblower *= self.shock_factor("whistleblower", cid)
-                if self.world.guidance is not None:
-                    # A company that asked for written guidance is watched more closely.
-                    chance *= self.attention(cid)
                 fact = self.world.compliance.get(f"{pid}|{obligation.id}")
                 inquiry = self.rng("own_volition", f"{pid}:{obligation.id}").random() < chance
                 tip = self.rng("whistleblower", f"{pid}:{obligation.id}").random()
@@ -201,14 +392,18 @@ class ConductOperations:
                     )
 
     def start_conduct_investigations(self) -> None:
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         if pack is None:
             return
         # Truthfulness cases rest on documents and need no investigator.
         cases = [
             c
             for c in self.world.cases.values()
-            if c.obligation_ids and pack.is_conduct(c.obligation_ids[0])
+            if c.obligation_ids
+            and (
+                pack.is_conduct(c.obligation_ids[0])
+                or (self.world.real_agent is not None and c.obligation_ids == ["R-52"])
+            )
         ]
         active = sum(c.status == "investigating" for c in cases)
         backlog = sorted(
@@ -218,7 +413,13 @@ class ConductOperations:
         if self.world.shocks is not None:
             total += int(self.shock_addition("investigation_capacity"))
         for case in backlog[: max(0, total - active)]:
-            low, high = pack.obligation(case.obligation_ids[0]).detection.investigation_weeks
+            if self.world.real_agent is not None and case.obligation_ids == ["R-52"]:
+                low = high = max(
+                    self.scenario.regulation.investigation_delay,
+                    pack.inquiry.response_weeks + 1 if pack.inquiry else 1,
+                )
+            else:
+                low, high = pack.obligation(case.obligation_ids[0]).detection.investigation_weeks
             case.status = "investigating"
             case.investigation_weeks = self.rng("investigation_weeks", case.id).randint(low, high)
             self.world.regulator_spending += pack.enforcement.investigation_cost
@@ -318,6 +519,20 @@ class ConductOperations:
             week,
             misjudged,
         )
+        self.finish_conduct_decision(
+            case,
+            obligation,
+            subject,
+            statement,
+            decision,
+            round(obligation.detection.base_detect * factor, 4),
+        )
+
+    def finish_conduct_decision(
+        self, case, obligation, subject, statement, decision, record_chance
+    ):
+        pack, week = self.procedure, self.world.week
+        line = product_line(subject)
         case.outcome = decision["outcome"]
         case.decision_week = week
         case.status = "closed"
@@ -374,7 +589,7 @@ class ConductOperations:
             scope_from=case.scope_from,
             scope_to=case.scope_to,
             fine_assessment=case.fine_assessment,
-            record_chance=round(obligation.detection.base_detect * factor, 4),
+            record_chance=record_chance,
             **decision,
         )
         outcome = f"{obligation.id} {OUTCOME_LABELS[case.outcome]}"
@@ -382,6 +597,8 @@ class ConductOperations:
             outcome += (
                 f"（违规{decision['breach_weeks']}周），罚款{case.fine_assessment['amount']:.0f}"
             )
+        if self.world.real_agent is not None and obligation.id == "R-52":
+            outcome = f"产品线{line} {outcome}"
         record(company, week, source, f"案件{case.id}决定：{outcome}")
         self.world.public_reports.append(
             {
@@ -395,7 +612,7 @@ class ConductOperations:
     def impose_fine(self, case: Case, obligation_id: str | None) -> None:
         """Pack fines fall due once the appeal window closes; others are charged at once."""
         week = self.world.week
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         appeal = pack.enforcement.appeal if pack and obligation_id else None
         fid = self.identifier("fine")
         fine = self.world.fine_records[fid] = FineRecord(

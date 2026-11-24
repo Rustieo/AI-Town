@@ -177,6 +177,7 @@ def complete(
     thinking: str | None = None,
     *,
     attempts: list[dict] | None = None,
+    validation_context: dict | None = None,
 ) -> tuple[BaseModel | None, list[dict]]:
     """The validated output, or None after the attempts recorded in the returned list.
     A caller-owned list retains paid attempts even if the guard stops a retry.
@@ -271,7 +272,7 @@ def complete(
                     raise OutputError("truncated")
                 if not raw:
                     raise OutputError("empty_content")
-                return schema.model_validate_json(raw), attempts
+                return schema.model_validate_json(raw, context=validation_context), attempts
             except (httpx.TransportError, httpx.HTTPStatusError) as error:
                 # Do not log request headers, the API key, or an arbitrary upstream error body.
                 attempt["error_type"] = type(error).__name__
@@ -285,6 +286,20 @@ def complete(
                 outputs += 1
             except (ValidationError, ValueError, KeyError, IndexError, TypeError) as error:
                 attempt["error_type"] = type(error).__name__
+                if validation_context is not None and isinstance(error, ValidationError):
+                    problems = error.errors(
+                        include_input=False, include_context=False, include_url=False
+                    )
+                    body["messages"].extend(
+                        [
+                            {"role": "assistant", "content": raw},
+                            {
+                                "role": "user",
+                                "content": "请根据校验结果修正上一次 JSON 输出："
+                                + json.dumps(problems, ensure_ascii=False),
+                            },
+                        ]
+                    )
                 outputs += 1
     return None, attempts
 

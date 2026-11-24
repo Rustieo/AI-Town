@@ -87,6 +87,8 @@ class Agent(Protocol):
 
     def workspace_output(self, stage: str, view: dict, audit: dict): ...
 
+    def resident_output(self, stage, system, view, audit): ...
+
 
 class RuleAgent:
     """Fixed if-else stand-in. Subclasses replace the hooks for replies, appeals,
@@ -94,6 +96,12 @@ class RuleAgent:
 
     provider = "rules"
     policy_version = "rules-v4-integrity"
+
+    def resident_output(self, stage, system, view, audit):
+        from .residents import rule_resident
+
+        audit["provider"] = self.provider
+        return rule_resident(stage, view)
 
     def workspace_output(self, stage, view, audit):
         from .real_agent import rule_output
@@ -165,7 +173,7 @@ class RuleAgent:
                 selected = choose("pilot", pid)
             else:
                 selected = choose("release", pid)
-        if not selected and observation.get("rulebook"):
+        if not selected and observation.get("rulebook", {}).get("practices"):
             selected = self.conduct_choice(observation, notes)
         if not selected and not any(
             p["status"] not in {"withdrawn", "superseded"} for p in products
@@ -275,10 +283,11 @@ class RuleAgent:
             if o["status"] == "breached"
             or (o["status"] == "open" and profile["compliance_willingness"] >= 0.5)
         }
+        practice_rules = [o for o in rulebook["obligations"] if "dimension" in o]
         for product in observation["products"]:
             if line(product) not in pressing or product["status"] in {"withdrawn", "superseded"}:
                 continue
-            for obligation in rulebook["obligations"]:
+            for obligation in practice_rules:
                 dimension = obligation["dimension"]
                 default = rulebook["practices"][dimension]["default"]
                 if product["practices"].get(dimension, default) in obligation["covered_options"]:
@@ -306,7 +315,7 @@ class RuleAgent:
                         return choice
             if profile["compliance_willingness"] < 0.5:
                 continue
-            for obligation in rulebook["obligations"]:
+            for obligation in practice_rules:
                 current = product["practices"].get(obligation["dimension"])
                 controls = obligation["satisfied_by_controls"]
                 if (
@@ -338,6 +347,36 @@ class DeepSeekAgent:
         self.settings = settings
         self.transport = transport
         self.guard = guard
+
+    def resident_output(self, stage, system, view, audit):
+        from .residents import Ballot, Utterance
+
+        ballot = stage == "blind_choice"
+        thinking = (
+            "enabled"
+            if self.settings.thinking == "enabled"
+            or (ballot and self.settings.thinking == "situational")
+            else "disabled"
+        )
+        audit.update(
+            provider=self.settings.provider,
+            model=self.settings.model,
+            thinking=thinking,
+            model_request=request_version(self.settings),
+        )
+        answer, _ = complete(
+            replace(self.settings, web_search=False),
+            self.settings.model,
+            system,
+            encode(view),
+            Ballot if ballot else Utterance,
+            self.guard,
+            self.transport,
+            thinking,
+            attempts=audit["attempts"],
+            validation_context=view,
+        )
+        return answer
 
     def workspace_output(self, stage, view, audit):
         from .real_agent import STAGES, stage_prompt

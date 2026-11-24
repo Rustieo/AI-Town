@@ -5,6 +5,7 @@ business choices: omitting them remains possible in every baseline experiment.
 """
 
 from .models import Proposal, RulePack, World
+from .rulepack import default_procedure
 
 # Each step takes scenario.workflow.step_weeks, except conduct packages, whose duration and
 # cost come from the rule pack. Costs are prepaid for the package.
@@ -85,12 +86,18 @@ def product_line(product):
     return product.line_id or product.id
 
 
-def line_suspended(world: World, product) -> bool:
-    line = product_line(product)
-    return any(
-        o.line_id == line and o.status == "breached" and o.suspended_week is not None
+def suspensions(world: World, product):
+    return [
+        o
         for o in world.orders.values()
-    )
+        if o.line_id == product_line(product)
+        and o.status == "breached"
+        and o.suspended_week is not None
+    ]
+
+
+def line_suspended(world: World, product) -> bool:
+    return bool(suspensions(world, product))
 
 
 def busy(world: World, target_id: str) -> bool:
@@ -125,7 +132,7 @@ def action_cost(
     if proposal.action == "implement_control":
         return pack.controls[(proposal.option or {})["control"]].cost
     if proposal.action == "appeal":
-        return pack.enforcement.appeal.cost
+        return (pack or default_procedure()).enforcement.appeal.cost
     if proposal.action in INTEGRITY_ACTIONS:
         return 0
     return COSTS[proposal.action]
@@ -177,7 +184,7 @@ def validate_conduct(world: World, company_id: str, proposal: Proposal, pack) ->
 
 def validate_integrity(world: World, company_id: str, proposal: Proposal, pack) -> None:
     """Guards read only what the company itself can see: never a statement's truth."""
-    if pack is None:
+    if pack is None and world.real_agent is None:
         raise ValueError("this scenario has no rule pack")
     if proposal.option is not None and proposal.action != "respond_inquiry":
         raise ValueError("action does not accept an option")
@@ -201,7 +208,7 @@ def validate_integrity(world: World, company_id: str, proposal: Proposal, pack) 
         if set(option) != {"disclosure"} or option["disclosure"] not in DISCLOSURES:
             raise ValueError('option must be {"disclosure": "full" | "partial" | "misleading"}')
         return
-    rules = pack.enforcement.appeal
+    rules = (pack or default_procedure()).enforcement.appeal
     if rules is None:
         raise ValueError("this rule pack has no appeals")
     if case.outcome != "violation" or not case.obligation_ids:
@@ -310,8 +317,15 @@ def validate(
         if action not in {"withdraw", "suspend"} and busy(world, target):
             raise ValueError("product has unfinished work")
         # A regulatory suspension holds until the order is complied with.
-        if action in {"release", "pilot", "resume", "rollback"} and line_suspended(world, product):
-            raise ValueError("product line is suspended by a regulatory order")
+        if action in {"release", "pilot", "resume", "rollback"}:
+            holds = suspensions(world, product)
+            if holds and not (
+                world.real_agent is not None
+                and action == "release"
+                and product.parent_id
+                and all(o.obligation_id == "R-52" for o in holds)
+            ):
+                raise ValueError("product line is suspended by a regulatory order")
         if action in PHASE_TRANSITIONS:
             if product.status != "development" or product.phase != PHASE_TRANSITIONS[action][0]:
                 raise ValueError("product is not at the required production phase")
@@ -337,7 +351,18 @@ def validate(
         elif action == "withdraw" and product.status == "withdrawn":
             raise ValueError("product already withdrawn")
         elif action == "upgrade":
-            if product.status not in {"released", "paused"} or product.paused_from == "pilot":
+            retired_trial = (
+                world.real_agent is not None
+                and product.status == "withdrawn"
+                and product.released_week is not None
+                and not any(
+                    product_line(p) == product_line(product) and p.status in {"released", "paused"}
+                    for p in world.products.values()
+                )
+            )
+            if not retired_trial and (
+                product.status not in {"released", "paused"} or product.paused_from == "pilot"
+            ):
                 raise ValueError("upgrade requires a fully released product line")
             if any(
                 product_line(p) == product_line(product)
@@ -365,6 +390,11 @@ def validate(
         allowed = (
             {"pending", "failed", "overdue"} if action == "remediate" else {"awaiting_verification"}
         )
+        if world.real_agent is not None and world.products[task.product_id].status in {
+            "withdrawn",
+            "superseded",
+        }:
+            raise ValueError("remediation requires a non-retired product")
         if task.status not in allowed:
             raise ValueError("remediation is not actionable")
         if busy(world, task.product_id) or any(
@@ -414,6 +444,7 @@ def available_actions(
                     candidates.append(("set_practice", product.id, option))
             for control in pack.controls:
                 candidates.append(("implement_control", product.id, {"control": control}))
+    if pack is not None or world.real_agent is not None:
         for case in world.cases.values():
             if case.company_id != company_id:
                 continue
@@ -423,7 +454,7 @@ def available_actions(
         for statement in world.statements.values():
             if statement.company_id == company_id:
                 candidates.append(("self_report", statement.id, None))
-        if world.guidance is not None:
+        if pack is not None and world.guidance is not None:
             from .guidance import invitations, items
 
             for spec in items(pack).values():

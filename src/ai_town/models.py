@@ -931,10 +931,24 @@ class DataAccessTrace(Model):
 
 
 class VersionPerformance(Model):
+    last_week_uses: int = Field(default=0, exclude_if=lambda v: not v)
     operating_weeks: int = 0
     uses: int = 0
     revenue: float = 0
     complaints: int = 0
+
+
+class ResidentEvalOutcome(Model):
+    resident_id: str
+    segment_weight: int
+    chosen_product_id: str | None
+    value_tier: Literal["none", "low", "medium", "high"]
+    value_tiers: dict[str, Literal["none", "low", "medium", "high"]] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
+    utility_by_product: dict[str, float]
+    needed_revision: dict[str, bool]
+    rework_quotes: dict[str, str]
 
 
 class RealAgentState(Model):
@@ -946,6 +960,18 @@ class RealAgentState(Model):
     profiles: dict[str, dict[str, CompanyUserProfile]] = Field(default_factory=dict)
     traces: dict[str, DataAccessTrace] = Field(default_factory=dict)
     performance: dict[str, VersionPerformance] = Field(default_factory=dict)
+    # While a revision awaits regulatory acceptance, residents still use the deployed revision.
+    deployed_revisions: dict[str, int] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    active_eval_key: tuple[str, ...] = Field(default=(), exclude_if=lambda v: not v)
+    last_eval: list[ResidentEvalOutcome] = Field(default_factory=list, exclude_if=lambda v: not v)
+    # Failed and ineligible residents retain their share of the total population.
+    market_unserved_share: float | None = Field(default=None, exclude_if=lambda v: v is None)
+    last_unit_revenue: dict[str, float] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    pilot_audiences: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    probed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+    def serving_revision(self, product):
+        return self.deployed_revisions.get(product.id, product.revision)
 
 
 class Scenario(Model):
@@ -1032,7 +1058,7 @@ class Scenario(Model):
 
             if self.rule_pack is None or not disputed(self.rule_pack):
                 raise ValueError("private hints need a rule pack with disputed draws")
-        if self.guidance.enabled:
+        if self.guidance.enabled and (self.rule_pack is not None or not self.real_agent.enabled):
             from .intel import disputed
 
             if self.rule_pack is None or not disputed(self.rule_pack):
@@ -1123,6 +1149,7 @@ class ConductSpell(Model):
     end_week: int
     practices: dict[str, str]
     controls: list[str]
+    revision: int | None = Field(default=None, exclude_if=lambda v: v is None)
     uses: int = 0
 
 
@@ -1171,6 +1198,10 @@ class Evidence(Model):
     obligation_id: str | None = None
     conduct: list[ConductSpell] = Field(default_factory=list)
     statement_id: str | None = None
+    revision: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    text: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    resident_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    transcript: list[dict[str, str]] | None = Field(default=None, exclude_if=lambda v: v is None)
     version: str = "evidence-v1"
 
 
@@ -1322,6 +1353,7 @@ class Remediation(Model):
     ] = "pending"
     attempts: int = 0
     overdue_recorded: bool = False
+    notice: str | None = Field(default=None, exclude_if=lambda v: v is None)
     implemented_revision: int | None = None
     verification_attempts: int = 0
     failed_attempts: int = 0

@@ -4,7 +4,8 @@ from .compliance import breach_cause
 from .memory import record
 from .models import Appeal, Case, Evidence, FineRecord, Order
 from .regulator import annual_turnover, periodic_penalty
-from .workflows import product_line
+from .rulepack import privacy_rule
+from .workflows import product_line, suspensions
 
 OPEN_ORDERS = {"open", "stayed", "breached"}
 
@@ -63,24 +64,33 @@ class OrderOperations:
     def check_orders(self) -> None:
         """At the due week, and every week after a breach, the kernel checks whether any
         current version of the line, operating or paused, still breaches the obligation."""
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         if pack is None:
             return
         for order in sorted(self.world.orders.values(), key=lambda o: o.id):
             company = self.world.companies[order.company_id]
             if not company.active or order.status not in {"open", "breached"}:
                 continue
-            if order.status == "open" and self.world.week < order.due_week:
-                continue
-            obligation = pack.obligation(order.obligation_id)
+            is_privacy = self.world.real_agent is not None and order.obligation_id == "R-52"
             current = self.current_line(order)
-            if not any(
-                breach_cause(
-                    obligation, pack.practices(p.practices), p.controls, self.world.rule_draws
+            if is_privacy:
+                obligation = privacy_rule(pack)
+                current = [p for p in current if p.status in {"released", "paused", "pilot"}]
+                breaches = any(self.privacy_breach(p) for p in current)
+            else:
+                if order.status == "open" and self.world.week < order.due_week:
+                    continue
+                obligation = pack.obligation(order.obligation_id)
+                breaches = any(
+                    breach_cause(
+                        obligation, pack.practices(p.practices), p.controls, self.world.rule_draws
+                    )
+                    for p in current
                 )
-                for p in current
-            ):
+            if not breaches:
                 self.close_order(order, "conduct" if current else "withdrawn")
+                continue
+            if self.world.week < order.due_week:
                 continue
             if order.status == "open":
                 self.breach_order(order)
@@ -117,7 +127,7 @@ class OrderOperations:
 
     def breach_order(self, order: Order) -> None:
         """Non-compliance is a case of its own, decided on the kernel's check at the due week."""
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         week = self.world.week
         company = self.world.companies[order.company_id]
         order.status = "breached"
@@ -193,16 +203,34 @@ class OrderOperations:
         restored = []
         for product in self.world.products.values():
             if product.suspended_by == order.id:
+                if self.world.real_agent is not None and (
+                    holds := suspensions(self.world, product)
+                ):
+                    product.suspended_by = holds[0].id
+                    continue
                 product.suspended_by = None
                 if product.status == "paused":
                     product.status = product.paused_from or "released"
                     product.paused_from = None
                     restored.append(product.id)
+        if self.world.real_agent is not None and order.obligation_id == "R-52":
+            for task in self.world.remediations.values():
+                if (
+                    task.case_id == order.case_id
+                    and task.status not in {"closed", "cancelled"}
+                    and self.world.products[task.product_id].status in {"withdrawn", "superseded"}
+                ):
+                    task.status = "closed"
+                    task.completed_week = self.world.week
         for cid in (order.case_id, order.breach_case_id):
             case = self.world.cases.get(cid)
             if (
                 case
                 and case.status == "supervision"
+                and not any(
+                    t.case_id == cid and t.status not in {"closed", "cancelled"}
+                    for t in self.world.remediations.values()
+                )
                 and not any(self.world.orders[o].status in OPEN_ORDERS for o in case.order_ids)
             ):
                 case.status = "closed"
@@ -226,7 +254,7 @@ class OrderOperations:
         )
 
     def file_appeal(self, case: Case) -> None:
-        rules = self.scenario.rule_pack.enforcement.appeal
+        rules = self.procedure.enforcement.appeal
         week = self.world.week
         weeks = self.rng("appeal_weeks", case.id).randint(*rules.duration_weeks)
         case.appeal = Appeal(filed_week=week, due_week=week + weeks)
@@ -257,7 +285,7 @@ class OrderOperations:
         )
 
     def decide_appeal(self, case: Case) -> None:
-        rules = self.scenario.rule_pack.enforcement.appeal
+        rules = self.procedure.enforcement.appeal
         week = self.world.week
         appeal = case.appeal
         success = self.rng("appeal", case.id).random() < rules.success

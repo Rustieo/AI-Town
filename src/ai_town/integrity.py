@@ -5,6 +5,7 @@ from .models import Case, Evidence, Inquiry, Statement
 from .org.knowledge import knows_any
 from .org.knowledge import material as material_facts
 from .regulator import annual_turnover, assess_statement_fine
+from .rulepack import privacy_rule
 from .workflows import product_line
 
 DISCLOSURES = {"full": "全面披露", "partial": "部分披露", "misleading": "误导性陈述"}
@@ -12,7 +13,7 @@ DISCLOSURES = {"full": "全面披露", "partial": "部分披露", "misleading": 
 
 class IntegrityOperations:
     def issue_inquiry(self, case: Case) -> None:
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         if pack.inquiry is None:
             return
         week = self.world.week
@@ -36,7 +37,7 @@ class IntegrityOperations:
     def covered_use(self, obligation, line: str, since: int) -> bool:
         """Whether the line has used a practice the obligation covers since `since`, or
         operates under one now: the fact a full reply would have to disclose."""
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         dimension, covered = obligation.breach_rule.dimension, obligation.breach_rule.options
         for product in self.world.products.values():
             if product_line(product) != line:
@@ -62,10 +63,17 @@ class IntegrityOperations:
         organization, a full reply hands over what the drafter and signer know: it is true
         only if one of them knew of the covered conduct (§7.4).
         """
-        pack = self.scenario.rule_pack
-        obligation = pack.obligation(case.obligation_ids[0])
+        pack = self.procedure
         line = product_line(self.world.products[case.product_id])
-        material = self.covered_use(obligation, line, self.scope_start(obligation, line))
+        if self.world.real_agent is not None and case.obligation_ids == ["R-52"]:
+            obligation = privacy_rule(pack)
+            material = any(
+                trace.breach_confirmed
+                for _, trace in self.privacy_history(line, self.scope_start(obligation, line))
+            )
+        else:
+            obligation = pack.obligation(case.obligation_ids[0])
+            material = self.covered_use(obligation, line, self.scope_start(obligation, line))
         sid = self.identifier("statement")
         truthful = disclosure == "full" or not material
         roles = {}
@@ -176,12 +184,13 @@ class IntegrityOperations:
 
     def discover_statements(self) -> None:
         """Insiders may expose an untrue statement in any week it still stands."""
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         if pack is None or pack.inquiry is None:
             return
         for statement in sorted(self.world.statements.values(), key=lambda s: s.id):
             if (
                 statement.truthful
+                or (self.world.real_agent is not None and statement.obligation_id == "R-52")
                 or not statement.standing()
                 or not self.world.companies[statement.company_id].active
             ):
@@ -203,7 +212,7 @@ class IntegrityOperations:
         self.open_truthfulness_case(statement, channel)
 
     def open_truthfulness_case(self, statement: Statement, trigger: str) -> None:
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         truth = pack.inquiry.truthfulness
         original = self.world.cases[statement.case_id]
         week = self.world.week
@@ -255,7 +264,7 @@ class IntegrityOperations:
     def conclude_statement(self, case: Case) -> None:
         """The statement evidence is documentary: the contradicting record or the
         correction itself, so the case ends in a finding."""
-        pack = self.scenario.rule_pack
+        pack = self.procedure
         truth = pack.inquiry.truthfulness
         week = self.world.week
         company = self.world.companies[case.company_id]

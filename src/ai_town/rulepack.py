@@ -3,6 +3,7 @@
 import hashlib
 import random
 import re
+from functools import cache
 from pathlib import Path
 
 from .models import RulePack
@@ -44,3 +45,20 @@ def draw_rules(pack: RulePack, seed: int) -> dict[str, bool]:
         key = f"acceptance:{control_id}"
         draws[key] = draw(key, control.acceptance)
     return draws
+
+
+@cache
+def default_procedure():
+    """R-52 uses the town's standing inquiry, sanctions and order procedures."""
+    return load_pack("cross-border-v1")
+
+
+def privacy_rule(procedure):
+    # Borrow the existing caps, severity and corrective order terms.
+    return procedure.obligations[0].model_copy(
+        update={
+            "id": "R-52",
+            "title": "画像资料须有适当授权",
+            "effective_week": 0,
+        }
+    )

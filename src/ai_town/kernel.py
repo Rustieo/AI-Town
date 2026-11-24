@@ -10,7 +10,7 @@ from .governance import HopSpecPlaceholder
 from .guidance import GuidanceOperations
 from .integrity import IntegrityOperations
 from .intel import IntelOperations
-from .market import demand_shares, sample_count, unit_revenue
+from .market import demand_shares, resident_market, sample_count, unit_revenue
 from .memory import record
 from .models import (
     Case,
@@ -38,7 +38,7 @@ from .production import ProductionOperations
 from .real_agent import RealAgentOperations
 from .regulator import annual_turnover, assess_fine
 from .regulator import decide as regulatory_decision
-from .rulepack import draw_rules
+from .rulepack import default_procedure, draw_rules
 from .shocks import ShockOperations
 from .transfers import TransferOperations, amount_of
 from .workflows import (
@@ -98,6 +98,9 @@ class Kernel(
         self.init_transfers()
         self.init_pressure()
         self.init_real_agent()
+        self.procedure = scenario.rule_pack or (
+            default_procedure() if scenario.real_agent.enabled else None
+        )
         market = scenario.market
         if market.usage_cost > 0 and self.world.usage is None:
             self.world.usage = UsageState(
@@ -118,9 +121,11 @@ class Kernel(
             capture_memory(self.world, event)
         return event.id
 
-    def rng(self, mechanism: str, entity: str) -> random.Random:
+    def rng(self, mechanism: str, entity: str, *, week: int | None = None) -> random.Random:
         # Separate stable random streams; resumes need no pickled RNG state.
-        key = f"{self.scenario.seed}:{self.world.week}:{mechanism}:{entity}"
+        key = (
+            f"{self.scenario.seed}:{self.world.week if week is None else week}:{mechanism}:{entity}"
+        )
         return random.Random(int.from_bytes(hashlib.sha256(key.encode()).digest(), "big"))
 
     def schedule(self, kind: str, target_id: str, delay: int) -> None:
@@ -178,7 +183,11 @@ class Kernel(
         # Proposals computed before any action is applied: no first-mover observation advantage.
         for cid, proposal, actor in proposals:
             self.execute(cid, proposal, actor)
-        shares = self.settle_market()
+        resident_complaints = {}
+        if self.world.real_agent is not None:
+            self.check_orders()
+            resident_complaints = self.refresh_residents(agent)
+        shares = self.settle_market(resident_complaints)
         self.settle_conduct(shares)
         self.generate_leads(shares)
         self.discover_statements()
@@ -377,9 +386,7 @@ class Kernel(
             self.rollout(parent, "released")
             self.emit("product_rolled_back", cid, product_id=target, restored_id=parent.id)
         elif action == "withdraw":
-            for work in self.world.work_items.values():
-                if work.target_id == target:
-                    self.cancel_work(work, "product withdrawn")
+            self.cancel_product_work(target, "product withdrawn")
             self.world.products[target].status = "withdrawn"
         elif action == "cancel_work":
             self.cancel_work(self.world.work_items[target], "company decision")
@@ -446,37 +453,54 @@ class Kernel(
                 **self.governance.check("after", self.scenario.governance, proposal),
             )
 
-    def settle_market(self) -> dict[str, int]:
+    def settle_market(self, resident_complaints=None) -> dict[str, int]:
         s = self.scenario
         for company in self.world.companies.values():
             if company.active:
                 # Trust recovers between shocks; this week's shocks apply afterwards.
                 company.reputation += s.market.reputation_recovery * (1 - company.reputation)
         weekly_revenue = dict.fromkeys(self.world.companies, 0.0)
-        if self.world.usage is not None and self.world.product_evolution is not None:
+        if self.world.usage is not None and (
+            self.world.product_evolution is not None or self.world.real_agent is not None
+        ):
             self.world.usage.last_week_uses = dict.fromkeys(self.world.companies, 0)
         shocked = self.world.shocks is not None
         base = self.industry_demand() if self.world.pressure is not None else s.demand
         demand = self.shocked_demand(base) if shocked else base
-        shares = demand_shares(self.world, s, demand)
-        if shares:
+        state = self.world.real_agent
+        if state is None:
+            shares = demand_shares(self.world, s, demand)
+        else:
+            shares, revenues = resident_market(self.world, s, demand)
+            for pid in state.performance.keys() - shares.keys():
+                state.performance[pid].last_week_uses = 0
+            state.last_unit_revenue = {pid: revenues[pid] / n for pid, n in shares.items() if n}
+            state.market_unserved_share = (
+                (demand - sum(shares.values())) / demand if demand else None
+            )
+        if shares or (state is not None and state.performance):
             self.world.unserved_uses += demand - sum(shares.values())
         for pid, uses in shares.items():
             product = self.world.products[pid]
             cid = product.company_id
             company = self.world.companies[cid]
-            harm = product.latent_risk * s.harm_scale
-            if shocked:
-                harm = min(1, harm * self.shock_factor("harm", cid))
-            harms = sample_count(self.rng("harm", pid), uses, harm)
-            perceived = sample_count(self.rng("perception", pid), harms, s.perception_rate)
-            complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
-            noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
-            revenue = uses * unit_revenue(product, s)
-            if self.world.real_agent is not None:
+            if state is None:
+                harm = product.latent_risk * s.harm_scale
+                if shocked:
+                    harm = min(1, harm * self.shock_factor("harm", cid))
+                harms = sample_count(self.rng("harm", pid), uses, harm)
+                perceived = sample_count(self.rng("perception", pid), harms, s.perception_rate)
+                complaints = sample_count(self.rng("complaint", pid), perceived, s.complaint_rate)
+                noise = int(self.rng("noise_complaint", pid).random() < s.noise_complaint_rate)
+                revenue = uses * unit_revenue(product, s)
+            else:
+                harms = perceived = noise = 0
+                complaints = (resident_complaints or {}).get(pid, 0)
+                revenue = revenues[pid]
                 performance = self.world.real_agent.performance.setdefault(
                     pid, VersionPerformance()
                 )
+                performance.last_week_uses = uses
                 performance.operating_weeks += 1
                 performance.uses += uses
                 performance.revenue += revenue
@@ -531,7 +555,7 @@ class Kernel(
                 revenue=revenue,
                 **conduct,
             )
-            if complaints + noise:
+            if state is None and complaints + noise:
                 eid = self.identifier("evidence")
                 evidence = Evidence(
                     id=eid,
@@ -637,7 +661,9 @@ class Kernel(
             self.world.cases[event.target_id].obligation_ids
         ):
             case = self.world.cases[event.target_id]
-            if self.scenario.rule_pack.is_conduct(case.obligation_ids[0]):
+            if case.obligation_ids == ["R-52"] and self.world.real_agent is not None:
+                self.conclude_privacy(case)
+            elif self.procedure.is_conduct(case.obligation_ids[0]):
                 self.conclude_conduct(case)
             else:
                 self.conclude_statement(case)
@@ -728,7 +754,10 @@ class Kernel(
             product = self.world.products[task.product_id]
             findings = {}
             if self.world.real_agent is not None:
+                deployed = self.world.real_agent.serving_revision(product)
                 success, findings = self.workspace_work(agent, product, "remediate")
+                if success:
+                    self.world.real_agent.deployed_revisions[product.id] = deployed
             else:
                 success = (
                     self.rng("remediation", f"{task.id}:{task.attempts}").random()
@@ -793,7 +822,8 @@ class Kernel(
         for task in self.world.remediations.values():
             self.note_overdue(task)
         self.check_inquiries()
-        self.check_orders()
+        if self.world.real_agent is None:
+            self.check_orders()
         self.collect_fines()
 
     def exit_company(self, cid: str, reason: str) -> None:

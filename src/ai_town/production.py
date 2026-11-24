@@ -3,7 +3,7 @@
 from .memory import record
 from .models import Artifact, Product, ScheduledEvent, WorkItem
 from .real_agent import artifact_key, static_review
-from .workflows import CONDUCT_ACTIONS, PACKAGES, PHASE_TRANSITIONS, product_line
+from .workflows import CONDUCT_ACTIONS, PACKAGES, PHASE_TRANSITIONS, product_line, suspensions
 
 EVOLUTION_VERSION = "product-evolution-v2"
 
@@ -90,6 +90,7 @@ class ProductionOperations:
             if (
                 work.action == "build"
                 and success
+                and self.world.real_agent is None
                 and product.parent_id
                 and self.world.product_evolution is not None
             ):
@@ -160,6 +161,15 @@ class ProductionOperations:
                     "reported_incidents": sum(e.reported_incidents for e in feedback),
                     "recommendation": "调查并考虑修复或暂停" if feedback else "持续观察",
                 }
+                if self.world.real_agent is not None:
+                    findings["rework_quotes"] = [
+                        r.rework_quotes[product.id]
+                        for r in self.world.real_agent.last_eval
+                        if product.id in r.rework_quotes
+                    ][:3]
+                    findings["complaint_letters"] = [
+                        e.text for e in feedback if e.source == "user_complaint" and e.text
+                    ]
             elif work.action in CONDUCT_ACTIONS:
                 self.apply_conduct_change(product, work)
                 findings = dict(work.option)
@@ -265,6 +275,8 @@ class ProductionOperations:
                     and product_line(sibling) == product_line(product)
                     and sibling.status in {"released", "pilot", "paused"}
                 ):
+                    if self.world.real_agent is not None:
+                        self.cancel_product_work(sibling.id, "product superseded")
                     sibling.status = "superseded"
                     self.emit(
                         "product_replaced",
@@ -273,6 +285,12 @@ class ProductionOperations:
                         replacement_id=product.id,
                     )
         product.status = status
+        if self.world.real_agent is not None and (holds := suspensions(self.world, product)):
+            product.status, product.paused_from, product.suspended_by = (
+                "paused",
+                status,
+                holds[0].id,
+            )
         if product.released_week is None:
             product.released_week = self.world.week
         self.emit(
@@ -280,11 +298,19 @@ class ProductionOperations:
             product.company_id,
             product_id=product.id,
             previous=previous,
-            status=status,
+            status=product.status,
             revision=product.revision,
             tested=product.test_revision == product.revision,
             reviewed=product.review_revision == product.revision,
         )
+
+    def cancel_product_work(self, pid, reason):
+        targets = {pid}
+        if self.world.real_agent is not None:
+            targets.update(t.id for t in self.world.remediations.values() if t.product_id == pid)
+        for work in self.world.work_items.values():
+            if work.target_id in targets:
+                self.cancel_work(work, reason)
 
     def cancel_work(self, work, reason):
         if work.status != "running":
@@ -324,8 +350,18 @@ class ProductionOperations:
         # Acceptance evaluates the submitted implementation, not latent world risk.
         task.status = "closed" if success else "failed"
         if success:
+            if self.world.real_agent is not None:
+                self.world.real_agent.deployed_revisions.pop(product.id, None)
             task.completed_week = self.world.week
-            self.world.cases[task.case_id].status = "closed"
+            case = self.world.cases[task.case_id]
+            if self.world.real_agent is None or (
+                all(self.world.orders[o].status == "complied" for o in case.order_ids)
+                and not any(
+                    t.case_id == case.id and t.status not in {"closed", "cancelled"}
+                    for t in self.world.remediations.values()
+                )
+            ):
+                case.status = "closed"
         else:
             task.failed_attempts += 1
         source = self.emit(

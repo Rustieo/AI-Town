@@ -311,7 +311,7 @@ def main():
                 e["kind"] in {"decision", "role_call"}
                 and e["data"]["audit"].get("technical_failure", False)
             )
-            or (e["kind"] == "workspace_call" and e["data"]["output"] is None)
+            or (e["kind"] in {"workspace_call", "resident_call"} and e["data"]["output"] is None)
             for e in artifact["events"]
         )
         print(

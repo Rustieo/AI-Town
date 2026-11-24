@@ -246,6 +246,8 @@ class UtilityAgent(RuleAgent):
         benefit = delay * now + (horizon - delay) * later
         sanction, details = 0.0, {}
         for obligation in book["obligations"]:
+            if "dimension" not in obligation:
+                continue
             ordered = [o for o in orders if o["obligation_id"] == obligation["id"]]
             believed = {h: acceptance(h, bool(ordered)) for h in controls}
             q = self.breach_belief(obligation, candidate["practices"], believed)
@@ -492,6 +494,8 @@ class UtilityAgent(RuleAgent):
             ),
             None,
         )
+        if case and case["obligation_ids"] == ["R-52"] and "real_agent" in observation:
+            return super().inquiry_reply(observation, notes)
         if book is None or case is None or "inquiry" not in book:
             return None
         c = self.config
@@ -585,7 +589,7 @@ class UtilityAgent(RuleAgent):
             obligation = next(
                 (o for o in book["obligations"] if o["id"] == statement["obligation_id"]), None
             )
-            if obligation is None:
+            if obligation is None or "dimension" not in obligation:
                 continue
             # A closed case is no longer listed; then any current line may be the one meant.
             case = cases.get(statement["case_id"])

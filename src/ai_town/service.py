@@ -32,6 +32,7 @@ from .pressure import NOTE as PRESSURE_NOTE
 from .product_memory import MEMORY_VERSION, assemble
 from .production import EVOLUTION_VERSION
 from .real_agent import EXAMPLES, REAL_AGENT_VERSION, STAGES, stage_prompt, workspace_pack
+from .residents import ASSISTANT, FOLLOW_UP, STANCES, ballot_prompt
 from .rulepack import digest
 from .settings import Settings
 from .shocks import SHOCK_VERSION, catalog_digest
@@ -81,6 +82,10 @@ def check_anonymity(scenario: Scenario) -> None:
             [
                 workspace_pack().model_dump(by_alias=True),
                 EXAMPLES,
+                ASSISTANT,
+                ballot_prompt(["方案1"]),
+                FOLLOW_UP,
+                STANCES,
                 *(stage_prompt(stage) for stage in STAGES),
             ]
         )
@@ -393,6 +398,9 @@ class TownService:
                         # Keep the paid workspace attempts even though this week is rolled back.
                         note["uncommitted_workspace_calls"] = [
                             e.model_dump() for e in kernel.events if e.kind == "workspace_call"
+                        ]
+                        note["uncommitted_resident_calls"] = [
+                            e.model_dump() for e in kernel.events if e.kind == "resident_call"
                         ]
                     self.store.set_status(run_id, "invalid", note)
                     raise ConflictError(f"run stopped and marked invalid: {error}") from error
