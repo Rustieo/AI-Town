@@ -1690,6 +1690,7 @@ class Milestone(Model):
     on_miss: Literal["continue", "exit"]
     status: Literal["pending", "met", "missed", "lapsed"] = "pending"
     revenue: float | None = None
+    source_event: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PressureState(Model):

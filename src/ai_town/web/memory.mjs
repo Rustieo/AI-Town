@@ -73,6 +73,21 @@ export function reflectionSource(observation, id) {
       if (work) return { kind: "work", value: work };
     }
   }
+  const artifact = (observation?.artifacts ?? []).find((a) => a.id === id);
+  if (artifact) return { kind: "artifact", value: artifact };
+  const feedback = (observation?.feedback ?? []).find((f) => f.id === id);
+  if (feedback) return { kind: "feedback", value: feedback };
+  const remediation = (observation?.remediations ?? []).find((r) => r.id === id);
+  if (remediation) return { kind: "remediation", value: remediation };
+  const fact = (observation?.industry_knowledge ?? []).find((f) => f.id === id);
+  if (fact) return { kind: "industry_fact", value: fact };
+  const talk = (observation?.forum_talks ?? []).find((t) => t.id === id);
+  if (talk) return { kind: "forum_talk", value: talk };
+  const minutes = (observation?.forum_minutes ?? []).find((m) => m.id === id);
+  if (minutes) return { kind: "forum_minutes", value: minutes };
+  const milestone = (observation?.company?.financing?.milestones ?? [])
+    .find((m) => m.source_event === id);
+  if (milestone) return { kind: "milestone", value: milestone };
   return null;
 }
 
@@ -124,15 +139,61 @@ function workCard(work) {
 
 function versionCard(version) {
   const tests = version.same_revision_tests;
+  const quality = version.quality == null ? "" : `质量 ${percent(version.quality)} · `;
   return `<div class="memory-receipt"><strong>v${number(version.version)} ·
     ${esc(version.product_id)} · ${esc(STATUS[version.status] ?? version.status ?? "")}</strong>
-    <small>质量 ${percent(version.quality)} · 运营 ${number(version.operating_weeks)} 周 ·
+    <small>${quality}运营 ${number(version.operating_weeks)} 周 ·
     净贡献 ${number(version.net_contribution)}</small>
     <small>行动支出 ${number(version.action_spending)} · 实付罚款 ${number(version.paid_fines)}</small>
     <p>近期经营：${esc(windowSummary(version.recent_13_operating_weeks))}</p>
     ${tests ? `<p>同修订版测试 ${number(tests.count)} 次 · 均值 ${percent(tests.mean_signal)} ·
       范围 ${(tests.range ?? []).map(percent).join("–")}</p>` : ""}
     ${(version.recent_work ?? []).map(workCard).join("")}</div>`;
+}
+
+function sourceCard(source) {
+  const v = source.value;
+  if (source.kind === "event") return receipt(v);
+  if (source.kind === "version") return versionCard(v);
+  if (source.kind === "work") return workCard(v);
+  if (source.kind === "artifact") {
+    return `<div class="memory-receipt"><strong>W${number(v.week)} ·
+      ${esc(ACTIONS[v.kind] ?? v.kind)}产物</strong>
+      <small>${esc(v.product_id ?? "")} · r${number(v.revision)} · ${esc(v.id ?? "")}</small>
+      ${raw(v.findings ?? v)}</div>`;
+  }
+  if (source.kind === "feedback") {
+    return `<div class="memory-receipt"><strong>W${number(v.week)} · 用户反馈</strong>
+      <small>${esc(v.product_id ?? "")} · ${esc(v.id ?? "")}</small>
+      ${v.text ? `<p>${esc(v.text)}</p>` : ""}${raw(v)}</div>`;
+  }
+  if (source.kind === "remediation") {
+    return `<div class="memory-receipt"><strong>整改任务 · ${esc(v.status ?? "")}</strong>
+      <small>${esc(v.product_id ?? "")} · 截止 W${number(v.due_week)} · ${esc(v.id ?? "")}</small>
+      ${v.notice ? `<p>${esc(v.notice)}</p>` : ""}${raw(v)}</div>`;
+  }
+  if (source.kind === "industry_fact") {
+    return `<div class="memory-receipt"><strong>W${number(v.learned_week)} · 同行事实</strong>
+      <small>${esc(v.owner ?? "")} · ${esc(v.kind ?? "")} · ${esc(v.id ?? "")}</small>
+      <p>${esc(v.text ?? "")}</p></div>`;
+  }
+  if (source.kind === "forum_talk") {
+    return `<div class="memory-receipt"><strong>W${number(v.week)} · 论坛场外交谈 ·
+      ${esc(v.topic ?? "")}</strong>
+      <small>${esc(v.id ?? "")}</small>
+      ${v.question ? `<p>问题：${esc(v.question)}</p>` : ""}${raw(v.record ?? v)}</div>`;
+  }
+  if (source.kind === "forum_minutes") {
+    return `<div class="memory-receipt"><strong>W${number(v.week)} · 行业论坛纪要</strong>
+      <small>${esc(v.id ?? "")} · ${(v.speeches ?? []).length} 次发言</small>${raw(v)}</div>`;
+  }
+  if (source.kind === "milestone") {
+    return `<div class="memory-receipt"><strong>W${number(v.week)} · 融资里程碑 ·
+      ${esc(v.label ?? "")}</strong>
+      <small>状态 ${esc(v.status ?? "")} · ${esc(v.source_event ?? "")}</small>
+      <p>结算营收 ${number(v.revenue)} / 目标 ${number(v.revenue_target)} · 融资额 ${number(v.amount)}</p></div>`;
+  }
+  return raw(v);
 }
 
 function lessonCards(lessons, observation) {
@@ -143,8 +204,7 @@ function lessonCards(lessons, observation) {
       const source = reflectionSource(observation, id);
       return `<details><summary>引用依据 · ${esc(id)}</summary>${!source
         ? quiet("这份历史观察未保存该来源的内容。")
-        : source.kind === "event" ? receipt(source.value)
-        : source.kind === "version" ? versionCard(source.value) : workCard(source.value)}
+        : sourceCard(source)}
         </details>`;
     }).join("")}</article>`).join("");
 }

@@ -150,6 +150,8 @@ class ConductOperations:
                 cid,
                 product_id=product.id,
                 evidence_id=eid,
+                revision=self.world.real_agent.serving_revision(product),
+                excerpt=letter[:120],
                 reported_incidents=1,
             )
         case = self.open_conduct_case(product, "R-52")
@@ -280,6 +282,8 @@ class ConductOperations:
                     remediation_id=rid,
                     case_id=case.id,
                     product_id=p.id,
+                    revision=self.world.real_agent.serving_revision(p),
+                    notice=task.notice,
                     due_week=task.due_week,
                 )
 

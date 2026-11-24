@@ -81,7 +81,10 @@ def visible_pressure(world: World, company_id: str) -> dict:
                         ),
                     }
                     if m.status == "pending"
-                    else {"revenue": m.revenue}
+                    else {
+                        "revenue": m.revenue,
+                        **({"source_event": m.source_event} if m.source_event else {}),
+                    }
                 ),
             }
             for m in state.milestones
@@ -181,6 +184,8 @@ class PressureOperations:
                 amount=m.amount if met else 0,
                 on_miss=m.on_miss,
             )
+            if self.world.real_agent is not None and self.world.product_memory is not None:
+                m.source_event = source
             text = (
                 f"{m.label}达成：近{m.window_weeks}周营收{m.revenue:.0f}"
                 f"（目标{m.revenue_target:.0f}）" + (f"，到账{m.amount:.0f}" if m.amount else "")

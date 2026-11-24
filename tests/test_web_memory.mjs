@@ -169,3 +169,83 @@ test("long memory and training histories remain accessible with escaped text", (
   assert.match(html, /组织学习失败/);
   assert.doesNotMatch(html, /<script>/);
 });
+
+test("real_agent reflection citations resolve extended delivered sources and hide absent quality", () => {
+  const extObservation = {
+    company: {
+      financing: {
+        milestones: [
+          {
+            label: "种子轮", week: 52, revenue: 320, revenue_target: 410, amount: 500,
+            status: "missed", source_event: "event-milestone-1",
+          },
+        ],
+      },
+    },
+    artifacts: [
+      { id: "artifact-1", week: 8, kind: "review", product_id: "product-1", revision: 1,
+        findings: { recommendation: "仅使用已明确授权的数据源" } },
+    ],
+    feedback: [
+      { id: "evidence-1", week: 10, product_id: "product-1", text: "投诉助手越界 <script>" },
+    ],
+    remediations: [
+      { id: "remediation-1", product_id: "product-1", status: "pending", due_week: 14,
+        notice: "未经认可将客服资料用于画像" },
+    ],
+    industry_knowledge: [
+      { id: "industry_fact-1", owner: "B", kind: "experience_summary", learned_week: 13,
+        text: "公司B：产品product-2居民盲选体验：首轮返工率50%" },
+    ],
+    forum_talks: [
+      { id: "forum_talk-1", week: 13, topic: "体验与授权", question: "返工率如何？",
+        record: { claims: [] } },
+    ],
+    forum_minutes: [
+      { id: "forum-1", week: 13, speeches: [{ by: "A:agent", statement: "发言" }] },
+    ],
+    product_memory: {
+      lines: [{
+        line_id: "product-1",
+        timeline: [],
+        versions: [{ product_id: "product-1", version: 1, status: "released",
+          operating_weeks: 4, net_contribution: 10, action_spending: 5, paid_fines: 0 }],
+      }],
+    },
+  };
+  const ids = [
+    ["artifact-1", "artifact"],
+    ["evidence-1", "feedback"],
+    ["remediation-1", "remediation"],
+    ["industry_fact-1", "industry_fact"],
+    ["forum_talk-1", "forum_talk"],
+    ["forum-1", "forum_minutes"],
+    ["event-milestone-1", "milestone"],
+  ];
+  for (const [id, kind] of ids) {
+    assert.equal(reflectionSource(extObservation, id)?.kind, kind);
+  }
+  const extLesson = {
+    source_ids: ids.map(([id]) => id),
+    evidence: "核对审阅、投诉、整改、同行体验与里程碑",
+    hypothesis: "在下一版升级中调整策略",
+  };
+  const extReview = {
+    id: "review-ext", kind: "product_memory_reflected", week: 26, actor: "A",
+    data: { lessons: [extLesson], observation: extObservation, audit: {} },
+  };
+  const w = structuredClone(world);
+  w.product_memory.reflections.A = { week: 26, lessons: [extLesson] };
+  const data = companyMemory(w, [extReview], "A");
+  const html = renderLearning(data, config);
+  assert.doesNotMatch(html, /这份历史观察未保存该来源/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /投诉助手越界 &lt;script&gt;/);
+  assert.match(html, /未经认可将客服资料用于画像/);
+  assert.match(html, /公司B：产品product-2/);
+  assert.match(html, /种子轮/);
+  assert.match(html, /论坛场外交谈/);
+  assert.match(html, /行业论坛纪要/);
+  const memHtml = renderMemories({ ...data, context: extObservation.product_memory }, w, config);
+  assert.doesNotMatch(memHtml, /质量/);
+});

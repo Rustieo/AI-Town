@@ -130,6 +130,7 @@ def main():
     )
     run.add_argument("--max-model-tokens", type=int, help="Model token budget, likewise")
     run.add_argument("--product-memory", action="store_true", help="启用产品线经历与收益两端记忆")
+    run.add_argument("--real-agent", action="store_true", help="启用数据工作区与居民交互市场")
     run.add_argument("--output", type=Path)
     sweep = commands.add_parser(
         "sweep",
@@ -294,6 +295,7 @@ def main():
                 guidance={"enabled": True} if args.guidance else {},
                 transfers={"enabled": True} if args.transfers else {},
                 product_memory={"enabled": args.product_memory},
+                real_agent={"enabled": True} if args.real_agent else {},
             )
         )
         run_id = service.create(scenario)["id"]

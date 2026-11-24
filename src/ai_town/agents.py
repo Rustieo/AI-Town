@@ -352,12 +352,7 @@ class DeepSeekAgent:
         from .residents import Ballot, Utterance
 
         ballot = stage == "blind_choice"
-        thinking = (
-            "enabled"
-            if self.settings.thinking == "enabled"
-            or (ballot and self.settings.thinking == "situational")
-            else "disabled"
-        )
+        thinking = thinking_for(self.settings, [stage] if ballot else []) or "disabled"
         audit.update(
             provider=self.settings.provider,
             model=self.settings.model,
@@ -404,20 +399,30 @@ class DeepSeekAgent:
         return result
 
     def reflect(self, observation):
-        from .memory_reflection import REFLECTION_PROMPT, ReflectionAnswer, source_ids
+        from .memory_reflection import (
+            REFLECTION_PROMPT,
+            WORKSPACE_REFLECTION_PROMPT,
+            ReflectionAnswer,
+            source_ids,
+        )
 
-        thinking = thinking_for(self.settings, [])
+        workspace = "real_agent" in observation
+        prompt = WORKSPACE_REFLECTION_PROMPT if workspace else REFLECTION_PROMPT
+        allowed = source_ids(observation)
+        view = {**observation, "citable_source_ids": sorted(allowed)} if workspace else observation
+        thinking = thinking_for(self.settings, ["reflection"] if workspace else [])
+        encoded = encode(view)
         answer, attempts = complete(
             self.settings,
             self.settings.model,
-            REFLECTION_PROMPT,
-            encode(observation),
+            prompt,
+            encoded,
             ReflectionAnswer,
             self.guard,
             self.transport,
             thinking,
+            validation_context={"allowed_source_ids": allowed} if workspace else None,
         )
-        allowed = source_ids(observation)
         grounded = answer is not None and all(
             set(lesson.source_ids) <= allowed for lesson in answer.lessons
         )
@@ -431,7 +436,7 @@ class DeepSeekAgent:
                 "model": self.settings.model,
                 "thinking": thinking or "provider_default",
                 "model_request": request_version(self.settings),
-                "request_chars": len(REFLECTION_PROMPT) + len(encode(observation)),
+                "request_chars": len(prompt) + len(encoded),
             },
         )
 

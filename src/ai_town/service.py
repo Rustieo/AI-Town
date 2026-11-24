@@ -12,6 +12,7 @@ from .evaluation import (
     intel_metrics,
     metrics,
     organization_metrics,
+    real_agent_metrics,
     shock_metrics,
     transfer_metrics,
 )
@@ -21,7 +22,7 @@ from .guidance import TEXTS as GUIDANCE_TEXTS
 from .intel import INTEL_VERSION, TEXTS
 from .kernel import Kernel
 from .llm import BudgetExceeded, request_settings
-from .memory_reflection import REFLECTION_PROMPT
+from .memory_reflection import REFLECTION_PROMPT, WORKSPACE_REFLECTION_PROMPT
 from .models import Scenario
 from .observations import company_observation
 from .org.drivers import RuleRoleDriver, make_drivers
@@ -90,7 +91,11 @@ def check_anonymity(scenario: Scenario) -> None:
             ]
         )
     if scenario.product_memory.enabled and scenario.product_memory.reflection:
-        found += leaks(REFLECTION_PROMPT)
+        found += leaks(
+            [REFLECTION_PROMPT, WORKSPACE_REFLECTION_PROMPT]
+            if scenario.real_agent.enabled
+            else REFLECTION_PROMPT
+        )
     for org in scenario.organizations:
         found += leaks([r.model_dump() for r in org.roles])
     for company_id in world.companies:
@@ -436,6 +441,8 @@ class TownService:
             result["guidance"] = guidance_metrics(world)
         if world.transfers is not None:
             result["transfers"] = transfer_metrics(world)
+        if world.real_agent is not None:
+            result["real_agent"] = real_agent_metrics(world, events)
         return {
             "run": self.store.get(run_id),
             "state": world.model_dump(),

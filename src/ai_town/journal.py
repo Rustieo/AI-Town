@@ -5,7 +5,7 @@ import json
 from .agents import PROMPT_VERSION, SYSTEM_PROMPT
 from .encoding import encode
 from .llm import OPENROUTER_REQUEST_VERSION, REQUEST_VERSION, chat_parameters
-from .memory_reflection import REFLECTION_PROMPT
+from .memory_reflection import REFLECTION_PROMPT, WORKSPACE_REFLECTION_PROMPT, source_ids
 from .org.protocols import (
     FORUM_VERSION,
     PREAMBLES,
@@ -15,6 +15,7 @@ from .org.protocols import (
 )
 from .product_memory import MEMORY_VERSION
 from .prompts import WEB_TOOL_GUIDANCE
+from .real_agent import REAL_AGENT_VERSION
 
 
 def historical_messages(event, view, audit, metadata):
@@ -31,7 +32,14 @@ def historical_messages(event, view, audit, metadata):
         kind == "product_memory_reflected"
         and metadata.get("product_memory_version") == MEMORY_VERSION
     ):
-        system = REFLECTION_PROMPT
+        real_version = metadata.get("real_agent_version")
+        if real_version not in (None, REAL_AGENT_VERSION):
+            return None
+        if real_version == REAL_AGENT_VERSION:
+            system = WORKSPACE_REFLECTION_PROMPT
+            view = {**view, "citable_source_ids": sorted(source_ids(view))}
+        else:
+            system = REFLECTION_PROMPT
     elif kind == "role_call" and audit.get("protocol_version") == PROTOCOL_VERSION:
         protocol = event["data"].get("protocol")
         if protocol not in PROTOCOL_PROMPTS or (

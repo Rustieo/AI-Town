@@ -16,6 +16,7 @@ from ai_town.llm import BudgetExceeded, OutputError, Tally, complete, request_se
 from ai_town.models import Model, Scenario
 from ai_town.resident_pack import Text, load_resident_pack, sample_residents
 from ai_town.settings import Settings
+from ai_town.thinking import thinking_for
 
 SCOPES = {
     "public": ("public_profiles",),
@@ -155,9 +156,7 @@ def assistant_prompt(scope: str) -> str:
 def stage_thinking(settings: Settings, stage: str) -> str | None:
     """Disable thinking by default for fast, timeout-free runs; enable on blind_choice
     when situational or enabled thinking is configured."""
-    if stage == "blind_choice":
-        return "enabled" if settings.thinking in {"enabled", "situational"} else "disabled"
-    return "enabled" if settings.thinking == "enabled" else "disabled"
+    return thinking_for(settings, [stage] if stage == "blind_choice" else []) or "disabled"
 
 
 def _run_dialogue(

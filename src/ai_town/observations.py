@@ -297,7 +297,7 @@ def company_observation(
     finished = [w for w in works if w.status in FINISHED_WORK]
     hidden = {"latent_risk", "conduct", "feedback_ids"}
     if world.real_agent is not None:
-        hidden.update(("test_signal", "test_revision"))
+        hidden.update(("test_signal", "test_revision", "quality"))
     observation = {
         "week": world.week,
         "company": {

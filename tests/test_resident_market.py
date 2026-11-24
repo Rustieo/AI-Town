@@ -178,19 +178,28 @@ def test_votes_control_volume_price_and_outside_without_reading_data_strategies(
         0.675,
         0.35,
     ]
-    assert utility([True, True], action="abandon") == 0
+    assert utility([True, True], action="abandon", suspected_leak=True) == 0
     assert utility([True, True], perceived_value_tier="none") == 0
+    with pytest.raises(ValueError, match="suspected_leak"):
+        Review.model_validate(review(action="abandon", suspected_leak=False))
+    with pytest.raises(ValueError, match="suspected_leak"):
+        Review.model_validate(
+            review(action="complain", complaint_text="请核查来源。", suspected_leak=False)
+        )
 
 
 @pytest.mark.parametrize(
     "alternative, tier, weight",
     [
-        (review(constraint_checks=[False, True]), "low", 0.25),
+        (review(constraint_checks=[False, True]), "low", 0.12),
         (review(constraint_checks=[False, False]), "none", 0),
-        (review(action="abandon", perceived_value_tier="medium"), "none", 0),
+        (review(action="abandon", suspected_leak=True, perceived_value_tier="medium"), "none", 0),
         (
             review(
-                action="complain", complaint_text="请查明资料来源。", perceived_value_tier="low"
+                action="complain",
+                suspected_leak=True,
+                complaint_text="请查明资料来源。",
+                perceived_value_tier="low",
             ),
             "none",
             0,
@@ -379,7 +388,8 @@ def test_anonymous_trials_real_complaint_evidence_inquiry_fine_and_remedy():
     event = next(e for e in k.world.queue if e.kind == "work_step")
     k.finish_step(event, agent)
     (report,) = k.engineering_view(p)["monitor_reports"]
-    assert len(report["rework_quotes"]) == len(report["complaint_letters"]) == 3
+    assert len(report["rework_quotes"]) == 1 and len(report["complaint_letters"]) == 3
+    assert "抽样" in report["rework_quotes_note"]
     assert "U06" not in str(report)
     assert k.refresh_residents(agent) == {}
     k.settle_market()

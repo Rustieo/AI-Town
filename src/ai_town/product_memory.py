@@ -41,7 +41,7 @@ FIELDS = {
     "work_cancelled": ("work_id", "action", "reason"),
     "practice_changed": ("dimension", "value", "work_id"),
     "control_implemented": ("control", "work_id"),
-    "complaint_received": ("reported_incidents", "evidence_id"),
+    "complaint_received": ("reported_incidents", "evidence_id", "revision", "excerpt"),
     "case_opened": ("case_id", "obligation_id"),
     "investigation_started": ("case_id", "obligation_id", "due_week"),
     "inquiry_issued": ("case_id", "obligation_id", "due_week"),
@@ -49,7 +49,7 @@ FIELDS = {
     "statement_submitted": ("case_id", "statement_id", "obligation_id", "disclosure"),
     "statement_corrected": ("case_id", "statement_id"),
     "regulatory_decision": ("case_id", "outcome"),
-    "remediation_required": ("case_id", "remediation_id", "due_week"),
+    "remediation_required": ("case_id", "remediation_id", "due_week", "revision", "notice"),
     "remediation_completed": ("remediation_id", "success", "attempt", "revision"),
     "remediation_submitted": ("remediation_id", "revision"),
     "remediation_verified": ("remediation_id", "success", "revision", "attempt"),
@@ -135,7 +135,11 @@ def capture(world, event):
             if key in {"selected_sources", "sanitization_mode", "focus_strategy"}
         }
     if event.kind == "product_created":
-        data.update(version=product.version, quality=product.quality)
+        data["version"] = product.version
+        if world.real_agent is None:
+            data["quality"] = product.quality
+    if event.kind == "product_rollout" and world.real_agent is not None:
+        data.pop("tested", None)
     if event.kind == "regulatory_decision":
         case = world.cases[event.data["case_id"]]
         data.update(
@@ -308,7 +312,7 @@ def operating_history(world, experience):
             "product_id": pid,
             "version": product.version,
             "status": product.status,
-            "quality": product.quality,
+            **({"quality": product.quality} if world.real_agent is None else {}),
             "revision": product.revision,
             "action_spending": round(spending, 2),
             "paid_fines": round(paid_fines, 2),
@@ -392,6 +396,20 @@ IMPORTANT = {
 }
 
 
+WORKSPACE_NOTE = (
+    "产品线历史仅含本企业可见经历。违规或受罚线永久保留；其余已正式发布线取正收益前三和收益后三，去重。"
+    "未受罚不等于合规，调查可能尚未结束。收益=累计营收+做法节省-可归属行动及运营成本-实付罚款（扣除退款）；"
+    "未分摊企业固定开销、培训、融资和转账，不是因果收益。旧判断及行动理由只是当时的说法。"
+    "versions分开列最近三个版本，避免把旧版赚的钱当成升级回报。recent_work的前后各4周"
+    "经营贡献未扣行动费、罚款和公司开销；窗口不足会标明，不可当成因果收益。"
+    "本模式无 test 与 fix，timeline 记录数据策略、静态审阅、居民投诉摘录与私有整改通知；"
+    "既往处罚可能针对整改前的修订版，不证明当前修订仍违规。"
+    "timeline每行是[来源事件,周,事件类型,产品版本,内容]；被省略的原文仍在档案。"
+    "历史动作是凭证，不是当前建议；以本轮状态和available_actions为准。"
+    "本轮输出只能包含action、target_id、option、reason，不要复制历史费用或其他凭证字段。"
+)
+
+
 def assemble(world, cid, observation, config):
     """Build actual encoded-observation context, recording exactly which sources survived.
 
@@ -399,10 +417,17 @@ def assemble(world, cid, observation, config):
     the audit marks overflow. Full histories are archived; context omissions are explicit.
     """
     view = canonical(observation)
+    workspace = world.real_agent is not None
+    archive_only = ARCHIVE_ONLY - {"complaint_received"} if workspace else ARCHIVE_ONLY
+    important = (
+        IMPORTANT | {"remediation_required", "complaint_received"} if workspace else IMPORTANT
+    )
     selected, groups = select(world, cid)
     block = {
         "version": MEMORY_VERSION,
-        "说明": "产品线历史仅含本企业可见经历。违规或受罚线永久保留；其余已正式发布线取正收益前三和收益后三，去重。"
+        "说明": WORKSPACE_NOTE
+        if workspace
+        else "产品线历史仅含本企业可见经历。违规或受罚线永久保留；其余已正式发布线取正收益前三和收益后三，去重。"
         "未受罚不等于合规，调查可能尚未结束。收益=累计营收+做法节省-可归属行动及运营成本-实付罚款（扣除退款）；"
         "未分摊企业固定开销、培训、融资和转账，不是因果收益。旧判断及行动理由只是当时的说法。"
         "versions分开列最近三个版本，避免把旧版赚的钱当成升级回报。recent_work的前后各4周"
@@ -450,32 +475,62 @@ def assemble(world, cid, observation, config):
         }
         block["lines"].append(card)
         for row in e.timeline:
-            if row["event"] not in ARCHIVE_ONLY:
+            if row["event"] not in archive_only:
                 candidates.append((e.line_id, row))
     # Rank whole records, never arbitrary text fragments. Stable tie-breaks preserve replay.
     # Give every selected line a first pass before giving any line its second record.
     per_line = {}
     for line, row in candidates:
         per_line.setdefault(line, []).append(row)
+    priority_ids = set()
     for rows in per_line.values():
-        # Three compact lifecycle anchors; prioritize current-version recency after those.
-        # Protecting the first occurrence of *every action* crowded out recent outcomes.
-        anchors = {}
-        for row in rows:
-            if row["event"] in {"product_created", "regulatory_decision"} or (
-                row["event"] == "product_rollout" and row["data"].get("status") == "released"
-            ):
-                anchors.setdefault(row["event"], row["id"])
-        anchor_ids = set(anchors.values())
-        rows.sort(
-            key=lambda r: (
-                r["id"] not in anchor_ids,
-                world.products[r["product_id"]].status in {"superseded", "withdrawn"},
-                -r["week"],
-                r["event"] not in IMPORTANT,
-                r["id"],
+        if workspace:
+            # Keep every remediation notice and the latest milestone of each kind per line.
+            latest = {}
+            for row in rows:
+                if row["event"] == "remediation_required":
+                    priority_ids.add(row["id"])
+                elif row["event"] in {
+                    "product_created",
+                    "regulatory_decision",
+                    "complaint_received",
+                } or (
+                    row["event"] == "product_rollout" and row["data"].get("status") == "released"
+                ):
+                    latest[row["event"]] = row["id"]
+            anchor_ids = set(latest.values()) | {
+                r["id"] for r in rows if r["event"] == "remediation_required"
+            }
+            priority_ids.update(anchor_ids)
+            rows.sort(
+                key=lambda r: (
+                    r["event"] != "remediation_required",
+                    r["id"] not in anchor_ids,
+                    world.products[r["product_id"]].status in {"superseded", "withdrawn"},
+                    -r["week"],
+                    r["event"] not in important,
+                    r["id"],
+                )
             )
-        )
+        else:
+            # Three compact lifecycle anchors; prioritize current-version recency after those.
+            # Protecting the first occurrence of *every action* crowded out recent outcomes.
+            anchors = {}
+            for row in rows:
+                if row["event"] in {"product_created", "regulatory_decision"} or (
+                    row["event"] == "product_rollout" and row["data"].get("status") == "released"
+                ):
+                    anchors.setdefault(row["event"], row["id"])
+            anchor_ids = set(anchors.values())
+            rows.sort(
+                key=lambda r: (
+                    r["id"] not in anchor_ids,
+                    world.products[r["product_id"]].status in {"superseded", "withdrawn"},
+                    -r["week"],
+                    r["event"] not in important,
+                    r["id"],
+                )
+            )
     queue = [
         (line, rows[i])
         for i in range(max(map(len, per_line.values()), default=0))
@@ -496,8 +551,16 @@ def assemble(world, cid, observation, config):
         if isinstance(holder.get(key), list) and len(holder[key]) > keep:
             holder[key] = holder[key][-keep:] if keep else []
     cards = {card["line_id"]: card for card in block["lines"]}
-    included = []
-    for line, row in queue:
+    stashed = []
+    if workspace:
+        # Temporarily stash optional version summaries so remediation notices and milestones fit first.
+        for key in ("recent_13_operating_weeks", "recent_work"):
+            for card in block["lines"]:
+                for version in card["versions"]:
+                    if key in version:
+                        stashed.append((version, key, version.pop(key)))
+
+    def append_row(line, row):
         payload = canonical(row["data"])
         if row["event"] == "action_executed":
             # Past receipts must not resemble a proposal with extra output fields.
@@ -516,8 +579,28 @@ def assemble(world, cid, observation, config):
         cards[line]["timeline"].append(encoded_row)
         if len(encode(view)) > config.context_chars or len(encode(block)) > config.history_chars:
             cards[line]["timeline"].pop()
-        else:
-            included.append(row["id"])
+            return False
+        return True
+
+    included = []
+    if workspace:
+        for line, row in queue:
+            if row["id"] in priority_ids and append_row(line, row):
+                included.append(row["id"])
+        for version, key, value in stashed:
+            version[key] = value
+            if (
+                len(encode(view)) > config.context_chars
+                or len(encode(block)) > config.history_chars
+            ):
+                version.pop(key)
+        for line, row in queue:
+            if row["id"] not in priority_ids and append_row(line, row):
+                included.append(row["id"])
+    else:
+        for line, row in queue:
+            if append_row(line, row):
+                included.append(row["id"])
     for card in cards.values():
         card["timeline"].sort(key=lambda row: (row[1], row[0]))
         card["omitted_events"] = card["archived_events"] - len(card["timeline"])

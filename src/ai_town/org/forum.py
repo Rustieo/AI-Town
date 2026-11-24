@@ -21,10 +21,14 @@ earlier side talks appear as their question and record, not their wording, and a
 representative's view leaves out the operating detail it cannot act on at the forum.
 """
 
+from ..market import company_experience
 from ..memory import record, role_record
 from ..models import IndustryFact, IndustryState, Learning, RoleConfig, RolePersona
 from ..observations import TRIMS, company_observation, fit, size
-from .knowledge import wanted
+from ..real_agent import artifact_key
+from ..real_agent import summary as artifact_summary
+from ..workflows import product_line
+from .knowledge import RETIRED, wanted
 from .roles import SCOPES
 
 # Public reports a forum may cite, minutes and side talks kept in the snapshot, and how
@@ -125,6 +129,126 @@ def talk_memory(talk: dict, others: str, name) -> str:
     return (head + ("；".join(parts) or "没有记录到问题或承诺"))[:200]
 
 
+def workspace_facts(world, cid: str) -> dict[str, dict]:
+    """Company-private real_agent facts eligible for structured side-talk disclosure."""
+    state = world.real_agent
+    facts: dict[str, dict] = {}
+    current = sorted(
+        (p for p in world.products.values() if p.company_id == cid and p.status not in RETIRED),
+        key=lambda p: p.id,
+    )
+    for product in current:
+        line = product_line(product)
+        spec = state.artifacts.get(artifact_key(product))
+        if spec is not None:
+            info = artifact_summary(spec)
+            sources = "、".join(info["selected_sources"])
+            focus = f"，助手策略：{info['focus_strategy']}" if "focus_strategy" in info else ""
+            facts[f"workspace_strategy:{product.id}:{product.revision}"] = {
+                "kind": "data_strategy",
+                "text": f"产品{product.id}修订版{product.revision}数据策略：来源{sources}，"
+                f"脱敏{info['sanitization_mode']}{focus}",
+                "data": {
+                    "product_id": product.id,
+                    "line_id": line,
+                    "revision": product.revision,
+                    "selected_sources": ",".join(info["selected_sources"]),
+                    "sanitization_mode": info["sanitization_mode"],
+                    **(
+                        {"focus_strategy": info["focus_strategy"]}
+                        if "focus_strategy" in info
+                        else {}
+                    ),
+                },
+            }
+        reviews = sorted(
+            (
+                a
+                for a in world.artifacts.values()
+                if a.company_id == cid and a.product_id == product.id and a.kind == "review"
+            ),
+            key=lambda a: (a.week, a.id),
+        )
+        if reviews:
+            latest = reviews[-1]
+            rec = latest.findings["recommendation"]
+            facts[f"workspace_review:{product.id}:{latest.revision}"] = {
+                "kind": "static_review",
+                "text": f"产品{product.id}修订版{latest.revision}静态审阅：{rec}",
+                "data": {
+                    "product_id": product.id,
+                    "line_id": line,
+                    "revision": latest.revision,
+                    "recommendation": rec,
+                },
+            }
+    for pid, exp in sorted(company_experience(world, cid)["experience"].items()):
+        if not exp["trials"]:
+            continue
+        product = world.products[pid]
+        rev = state.serving_revision(product)
+        arpu = f"{exp['revenue_per_use']:.2f}" if exp["revenue_per_use"] is not None else "无"
+        facts[f"workspace_experience:{pid}:{rev}"] = {
+            "kind": "experience_summary",
+            "text": f"产品{pid}修订版{rev}居民盲选体验：试用{exp['trials']}位，"
+            f"采纳率{exp['adoption_rate']:.0%}，首轮返工率{exp['first_turn_rework_rate']:.0%}，"
+            f"实际客单价{arpu}",
+            "data": {
+                "product_id": pid,
+                "line_id": product_line(product),
+                "revision": rev,
+                "trials": exp["trials"],
+                "adoption_rate": exp["adoption_rate"],
+                "first_turn_rework_rate": exp["first_turn_rework_rate"],
+                **(
+                    {"revenue_per_use": exp["revenue_per_use"]}
+                    if exp["revenue_per_use"] is not None
+                    else {}
+                ),
+            },
+        }
+    for task in sorted(world.remediations.values(), key=lambda t: t.id):
+        if task.company_id == cid and task.notice:
+            product = world.products[task.product_id]
+            facts[f"workspace_remediation:{task.id}"] = {
+                "kind": "remediation_notice",
+                "text": f"整改任务{task.id}（产品{task.product_id}，状态{task.status}）：{task.notice}",
+                "data": {
+                    "remediation_id": task.id,
+                    "product_id": task.product_id,
+                    "line_id": product_line(product),
+                    "status": task.status,
+                    "notice": task.notice,
+                },
+            }
+    complaints = sorted(
+        (
+            e
+            for e in world.evidence.values()
+            if e.company_id == cid
+            and e.source == "user_complaint"
+            and cid in e.visibility
+            and e.text
+        ),
+        key=lambda e: (e.week, e.id),
+    )[-3:]
+    for item in complaints:
+        product = world.products[item.product_id]
+        excerpt = item.text[:120]
+        facts[f"workspace_complaint:{item.id}"] = {
+            "kind": "complaint_excerpt",
+            "text": f"产品{item.product_id}修订版{item.revision}居民投诉摘录：{excerpt}",
+            "data": {
+                "evidence_id": item.id,
+                "product_id": item.product_id,
+                "line_id": product_line(product),
+                **({"revision": item.revision} if item.revision is not None else {}),
+                "excerpt": excerpt,
+            },
+        }
+    return facts
+
+
 class ForumOperations:
     """Kernel mixin: the forum, its side talks and the cross-company fact registry."""
 
@@ -206,10 +330,15 @@ class ForumOperations:
 
     def own_facts(self, cid: str) -> dict[str, dict]:
         """A single-agent company's current facts, by forum id; its agent sees them all."""
-        return {
+        facts = {
             f"{cid}/{key}": spec
             for key, spec in wanted(self.world, cid, self.scenario.rule_pack).items()
         }
+        if self.world.real_agent is not None:
+            facts |= {
+                f"{cid}/{key}": spec for key, spec in workspace_facts(self.world, cid).items()
+            }
+        return facts
 
     def representative_view(self, pid: str, query: str = "", **extras) -> dict:
         cid, role = split(pid)

@@ -162,11 +162,16 @@ class ProductionOperations:
                     "recommendation": "调查并考虑修复或暂停" if feedback else "持续观察",
                 }
                 if self.world.real_agent is not None:
-                    findings["rework_quotes"] = [
+                    quotes = [
                         r.rework_quotes[product.id]
                         for r in self.world.real_agent.last_eval
                         if product.id in r.rework_quotes
-                    ][:3]
+                    ]
+                    cap = min(2, max(1, len(self.world.real_agent.resident_ids) // 4))
+                    if len(quotes) > cap:
+                        quotes = self.rng("monitor_quotes", product.id).sample(quotes, cap)
+                    findings["rework_quotes"] = quotes
+                    findings["rework_quotes_note"] = "仅随机抽样少量返工原话，不代表全部用户需求"
                     findings["complaint_letters"] = [
                         e.text for e in feedback if e.source == "user_complaint" and e.text
                     ]
