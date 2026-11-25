@@ -6,8 +6,8 @@
     <meta name="theme-color" content="#181425" />
     <title>AI Town · 合规小镇</title>
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/static/styles.css?v=journal-1" />
-    <script type="module" src="/static/app.js?v=journal-1"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=real-agent-1" />
+    <script type="module" src="/static/app.js?v=real-agent-1"></script>
   </head>
   <body>
     <div class="shell">
@@ -23,6 +23,9 @@
           </button>
           <button class="nav-item" id="forum-nav" hidden>
             论坛记录 <span id="forum-count">0</span>
+          </button>
+          <button class="nav-item" id="eval-nav" hidden>
+            居民评测 <span id="eval-count">0</span>
           </button>
           <button class="nav-item" id="runs-button">
             实验档案 <span id="run-count">0</span>
@@ -95,7 +98,10 @@
           <div id="company-list" class="company-list">
             <p class="quiet">创建或打开实验，让小镇的故事开始。</p>
           </div>
-          <a id="journal-link" class="button subtle" href="/journal">企业决策日志 ↗</a>
+          <div class="residents-actions">
+            <a id="eval-journal-link" class="button subtle" href="/journal?view=evaluations" hidden>居民评测日志 ↗</a>
+            <a id="journal-link" class="button subtle" href="/journal">企业决策日志 ↗</a>
+          </div>
         </section>
         <div class="workspace">
           <section class="map-panel panel" aria-label="像素小镇地图">
@@ -279,6 +285,12 @@
           </dd>
         </div>
         <div>
+          <dt>真实工作区与居民评测（real_agent）</dt>
+          <dd>
+            开启 real_agent 的实验在顶部有「居民评测」，可查看每次宏周期评测中企业助手与居民的两轮对话、居民硬约束核对、盲选结果、隐私投诉信与金丝雀探针命中；选中企业可查看各产品版本的数据策略、提取画像与合规轨迹。
+          </dd>
+        </div>
+        <div>
           <dt>推进与回放</dt>
           <dd>
             播放或前进一周会推进实验。拖动时间轴可查看已保存的历史；「回到最新」返回当前状态。
@@ -411,6 +423,26 @@
           ><input name="product_memory" type="checkbox" />产品经历记忆（保留受罚产品完整档案，
           以及未受罚产品正收益前三和收益后三；仅支持单一决策企业）</label
         >
+        <label class="checkbox-label"
+          ><input name="real_agent" type="checkbox" />真实数据工作区与居民交互评测（real_agent：企业自主选表脱敏与编写线上助手、双层居民两轮对话盲选、金丝雀探针与 R-52 监管；停用 test/fix，仅支持单一决策企业）</label
+        >
+        <div class="form-grid" id="real-agent-options" hidden>
+          <label
+            >正式居民数（3–15；大模型试运行建议 6–9）<input
+              name="resident_count"
+              type="number"
+              min="3"
+              max="15"
+              value="15" /></label
+          ><label
+            >每家对话轮数（1–3，默认 2）<input
+              name="dialogue_turns"
+              type="number"
+              min="1"
+              max="3"
+              value="2" /></label
+          >
+        </div>
         <p class="form-note" id="strategy-note">
           规则策略可重复运行，适合探索完整的合规闭环。
         </p>
@@ -453,6 +485,47 @@
       <div class="forum-reader">
         <nav id="forum-sessions" class="forum-sessions" aria-label="论坛届次"></nav>
         <article id="forum-session" class="forum-session" tabindex="-1"></article>
+      </div>
+    </dialog>
+    <dialog id="eval-dialog" class="reader-dialog" aria-labelledby="eval-title">
+      <div class="dialog-header">
+        <div>
+          <div class="eyebrow">RESIDENT EVALUATION</div>
+          <h2 id="eval-title">居民交互评测与反馈</h2>
+        </div>
+        <div class="dialog-header-actions">
+          <a id="eval-dialog-link" class="button subtle" href="/journal?view=evaluations">在日志页打开 ↗</a>
+          <button class="icon-button" data-close aria-label="关闭">×</button>
+        </div>
+      </div>
+      <p class="dialog-description" id="eval-dialog-description"></p>
+      <div class="forum-toolbar">
+        <div class="eval-toolbar-filters">
+          <label
+            >高亮企业<select id="eval-dialog-company" aria-label="按企业高亮评测方案">
+              <option value="">全部企业</option>
+            </select></label
+          ><label
+            >筛选视角<select id="eval-dialog-issue" aria-label="按体验或隐私事件筛选">
+              <option value="all">全部居民与探针</option>
+              <option value="formal">仅正式居民</option>
+              <option value="privacy">隐私异常（投诉/泄露/探针）</option>
+              <option value="complaint">仅正式投诉</option>
+              <option value="rework">仅首轮返工</option>
+              <option value="outside">仅外部选项（未选用）</option>
+              <option value="canary">仅金丝雀探针</option>
+            </select></label
+          ><label
+            >指定居民<select id="eval-dialog-resident" aria-label="按居民筛选">
+              <option value="">全部</option>
+            </select></label
+          >
+        </div>
+        <span id="eval-dialog-stats" class="forum-stats"></span>
+      </div>
+      <div class="forum-reader">
+        <nav id="eval-dialog-weeks" class="forum-sessions" aria-label="评测周次"></nav>
+        <article id="eval-dialog-body" class="forum-session" tabindex="-1"></article>
       </div>
     </dialog>
     <div id="toast" class="toast" role="status" hidden></div>

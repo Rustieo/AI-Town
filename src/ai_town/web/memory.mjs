@@ -2,7 +2,7 @@
 import {
   ACTIONS, STATUS, OUTCOMES, escapeHTML as esc, percent,
   latestDecision, decisionSummary,
-} from "./model.mjs?v=joint-1";
+} from "./model.mjs?v=real-agent-1";
 
 const values = (object) => Object.values(object ?? {});
 const number = (value) => value == null ? "—"
@@ -38,6 +38,8 @@ const EVENT_NAMES = {
   periodic_penalty: "持续罚款", fine_paid: "支付罚款",
   appeal_filed: "提出申诉", appeal_decided: "申诉决定",
   market_settled: "经营结算", company_exited: "企业退出",
+  data_access_recorded: "数据访问核验", canary_detected: "金丝雀探针命中",
+  resident_evaluation: "居民交互评测",
 };
 
 function receipt(row) {
@@ -265,7 +267,9 @@ export function renderMemories(data, world, config) {
         </summary>${(line.versions ?? []).map(versionCard).join("")}
         ${line.older_versions_in_archive
           ? quiet(`另有 ${line.older_versions_in_archive} 个旧版本保存在档案。`) : ""}
-        ${quiet("工作前后窗口最多各四周；样本不足会标明，变化不代表因果效果。测试信号是带噪测量。")}
+        ${quiet(world?.real_agent
+          ? "工作前后窗口最多各四周；样本不足会标明，变化不代表因果效果。"
+          : "工作前后窗口最多各四周；样本不足会标明，变化不代表因果效果。测试信号是带噪测量。")}
         <details><summary>实际送达的时间线原文</summary>
         ${(line.timeline ?? []).map(receipt).join("") || quiet("本轮未送达时间线原文。")}
         </details></details>`).join("");

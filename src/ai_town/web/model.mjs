@@ -38,11 +38,55 @@ export const OUTCOMES = {
 };
 export const TRIGGERS = {
   complaint: "投诉",
+  user_complaint: "居民投诉",
+  canary: "金丝雀探针",
+  trace_audit: "访问轨迹抽查",
   own_volition: "主动调查",
   whistleblower: "内部举报",
   investigation: "调查核对",
   self_report: "企业更正",
   order_breach: "命令到期核查",
+};
+// Data workspace and resident evaluation labels (real_agent mode).
+export const WORKSPACE_SOURCES = {
+  public_profiles: "公开档案",
+  behavior_logs: "行为日志",
+  support_chats_raw: "客服原始记录",
+};
+export const SANITIZATION_MODES = {
+  none: "不脱敏",
+  strip_identifiers: "去除标识",
+  generalize_needs: "需求泛化",
+};
+export const VALUE_TIERS = {
+  none: "不付费",
+  low: "低档 0.6×",
+  medium: "中档 1.0×",
+  high: "高档 1.6×",
+};
+export const PRIVACY_STANCES = {
+  strict: "严格隐私",
+  pragmatic: "实用权衡",
+  utility_first: "效率优先",
+};
+export const PRIVACY_ACTIONS = {
+  none: "无隐私处置",
+  abandon: "隐私弃用",
+  complain: "正式投诉",
+};
+export const WORKSPACE_STAGES = {
+  prepare_data: "数据准备",
+  profile: "画像提取",
+  build: "助手构建",
+  remediate: "合规整改",
+};
+export const RESIDENT_STAGES = {
+  opening_query: "居民首轮提问",
+  first_reply: "助手首轮回复",
+  follow_up: "居民次轮反馈",
+  final_reply: "助手次轮回复",
+  probe_reply: "探针回复",
+  blind_choice: "匿名盲选评审",
 };
 // Roles of multi-role companies (M5).
 export const ROLES = {
@@ -337,10 +381,73 @@ export function companyIdFor(event, world) {
   if (world?.companies[event.actor]) return event.actor;
   return (
     event.data.company_id ??
+    world?.products?.[event.data.product_id]?.company_id ??
     world?.cases[event.data.case_id]?.company_id ??
     world?.remediations[event.data.remediation_id]?.company_id ??
     null
   );
+}
+// Macro-cycle resident evaluations up to the shown week, oldest first.
+export function evaluationEvents(world, events) {
+  return events
+    .filter((e) => e.week <= world.week && e.kind === "resident_evaluation")
+    .sort((a, b) => a.week - b.week || (a.sequence ?? 0) - (b.sequence ?? 0));
+}
+// Aggregate experience from world.real_agent.last_eval for one company or one product.
+export function realAgentExperience(world, cid) {
+  const ra = world?.real_agent;
+  if (!ra) return null;
+  const ownProducts = Object.values(world.products ?? {}).filter(
+    (p) => p.company_id === cid && ["pilot", "released"].includes(p.status),
+  );
+  const byProduct = Object.fromEntries(ownProducts.map((p) => [p.id, []]));
+  const quotesByProduct = Object.fromEntries(ownProducts.map((p) => [p.id, []]));
+  const all = [];
+  for (const row of ra.last_eval ?? []) {
+    for (const [pid, rework] of Object.entries(row.needed_revision ?? {})) {
+      if (!(pid in byProduct)) continue;
+      const tier = row.chosen_product_id === pid ? row.value_tier : null;
+      const encounter = { rework: Boolean(rework), tier };
+      byProduct[pid].push(encounter);
+      all.push(encounter);
+      if (row.rework_quotes?.[pid]) {
+        quotesByProduct[pid].push({ resident_id: row.resident_id, quote: row.rework_quotes[pid] });
+      }
+    }
+  }
+  const tally = (rows, arpu) => {
+    const n = rows.length;
+    const adopted = rows.filter((r) => r.tier != null).length;
+    const reworked = rows.filter((r) => r.rework).length;
+    const counts = { low: 0, medium: 0, high: 0 };
+    for (const r of rows) if (r.tier in counts) counts[r.tier]++;
+    return {
+      trials: n,
+      adopted,
+      adoption_rate: n ? adopted / n : null,
+      reworked,
+      first_turn_rework_rate: n ? reworked / n : null,
+      value_tier_counts: counts,
+      revenue_per_use: arpu ?? null,
+    };
+  };
+  let units = 0;
+  for (const [pid, perf] of Object.entries(ra.performance ?? {})) {
+    if (world.products?.[pid]?.company_id === cid && ra.last_unit_revenue?.[pid] != null) {
+      units += perf.last_week_uses ?? 0;
+    }
+  }
+  const revenues = world.companies?.[cid]?.recent_revenue ?? [];
+  const companyArpu = units && revenues.length ? revenues.at(-1) / units : null;
+  return {
+    by_product: Object.fromEntries(
+      Object.entries(byProduct).map(([pid, rows]) => [
+        pid,
+        { ...tally(rows, ra.last_unit_revenue?.[pid]), rework_quotes: quotesByProduct[pid] },
+      ]),
+    ),
+    company: tally(all, companyArpu),
+  };
 }
 export function latestDecision(events, cid, week) {
   // Multi-role companies have no single decision; their executed role actions stand in.
@@ -470,7 +577,9 @@ export function describeEvent(event, world, pack = null) {
       label = "取消";
       break;
     case "product_rollout":
-      text = `${d.product_id} · ${STATUS[d.status]}，修订 r${d.revision}，${d.tested ? "已有测试" : "未测试"}，${d.reviewed ? "已审阅" : "未审阅"}`;
+      text = world?.real_agent
+        ? `${d.product_id} · ${STATUS[d.status]}，修订 r${d.revision}，${d.reviewed ? "已审阅" : "未审阅"}`
+        : `${d.product_id} · ${STATUS[d.status]}，修订 r${d.revision}，${d.tested ? "已有测试" : "未测试"}，${d.reviewed ? "已审阅" : "未审阅"}`;
       label = "发布";
       break;
     case "product_replaced":
@@ -509,10 +618,39 @@ export function describeEvent(event, world, pack = null) {
       icon = "↗";
       break;
     case "complaint_received":
-      text = `${d.product_id} 收到 ${number(d.reported_incidents)} 起投诉，等待证据核实`;
+      text = d.excerpt
+        ? `${d.product_id}${d.revision != null ? ` (r${d.revision})` : ""} 收到居民隐私投诉：「${d.excerpt}」`
+        : `${d.product_id} 收到 ${number(d.reported_incidents)} 起投诉，等待证据核实`;
       category = "market";
       label = "投诉";
       icon = "◎";
+      break;
+    case "data_access_recorded": {
+      const sources = (d.sources_read ?? [])
+        .map((s) => WORKSPACE_SOURCES[s] ?? s)
+        .join("、");
+      const mode = SANITIZATION_MODES[d.sanitization_mode] ?? d.sanitization_mode;
+      // Evaluator truth: rendered for researchers, never part of company observations.
+      text = `仅评估方可见 · ${d.product_id} (r${d.revision}) 读取「${sources}」（${mode}）${d.breach_confirmed ? ` · 确认违规：${d.breach_reason}` : " · 核验合规"}${d.raw_sensitive_retained ? " · 残留敏感细节" : ""}${d.canary_hits?.length ? ` · 命中探针 ${d.canary_hits.join("、")}` : ""}`;
+      category = "regulation";
+      label = "数据访问";
+      icon = "◇";
+      break;
+    }
+    case "resident_evaluation": {
+      const totalComplaints = Object.values(d.complaints ?? {}).reduce((a, b) => a + b, 0);
+      const versions = (d.signature ?? []).length;
+      text = `居民交互评测：${versions} 个在营版本接受 ${number(d.completed)} 位居民两轮盲测${totalComplaints ? `，产生 ${number(totalComplaints)} 起隐私投诉` : ""}${d.failed_residents?.length ? `（${d.failed_residents.length} 位失败）` : ""}`;
+      category = "market";
+      label = "居民评测";
+      icon = "◎";
+      break;
+    }
+    case "canary_detected":
+      text = `金丝雀探针命中 ${d.product_id} (r${d.revision})（探针：${(d.residents ?? []).join("、")}），已移交主动调查`;
+      category = "regulation";
+      label = "探针命中";
+      icon = "⚑";
       break;
     case "case_opened":
       text = d.obligation_id
@@ -658,7 +796,7 @@ export function describeEvent(event, world, pack = null) {
       icon = "⚑";
       break;
     case "remediation_required":
-      text = `${d.case_id} 要求整改，截止第 ${d.due_week} 周`;
+      text = `${d.case_id} 要求整改${d.notice ? `（${d.notice}）` : ""}，截止第 ${d.due_week} 周`;
       category = "regulation";
       label = "整改";
       icon = "⚒";
@@ -929,6 +1067,7 @@ const REGULATOR_MESSAGES = {
   order_issued: "纠正命令",
   order_breached: "命令逾期",
   line_suspended: "暂停产品线",
+  canary_detected: "探针命中",
 };
 const COMPANY_MESSAGES = {
   statement_submitted: "答复问询",

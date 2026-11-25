@@ -20,6 +20,8 @@ import {
   participantName,
   shockEffects,
   shocksAt,
+  evaluationEvents,
+  realAgentExperience,
 } from "../src/ai_town/web/model.mjs";
 
 const world = {
@@ -908,4 +910,96 @@ test("survival pressure: milestones and a winding-up are described", () => {
   );
   assert.match(ev("company_exited", { reason: "funding_withdrawn" }).text, /投资方撤资清算/);
   assert.match(ev("company_exited", { reason: "insolvent" }).text, /现金耗尽/);
+});
+
+test("real_agent events, canary flows, rollout wording and experience aggregation", () => {
+  const raWorld = {
+    week: 8,
+    companies: {
+      A: { profile: { id: "A", name: "公司A" }, active: true, recent_revenue: [40] },
+      B: { profile: { id: "B", name: "公司B" }, active: true, recent_revenue: [20] },
+    },
+    products: {
+      "product-000001": { id: "product-000001", company_id: "A", status: "released", revision: 1 },
+      "product-000002": { id: "product-000002", company_id: "B", status: "released", revision: 1 },
+    },
+    cases: {},
+    remediations: {},
+    real_agent: {
+      resident_ids: ["U03", "U06"],
+      performance: {
+        "product-000001": { last_week_uses: 100, operating_weeks: 1, uses: 100, revenue: 40, complaints: 1 },
+      },
+      last_unit_revenue: { "product-000001": 0.4 },
+      last_eval: [
+        {
+          resident_id: "U03", segment_weight: 6, chosen_product_id: "product-000001", value_tier: "high",
+          needed_revision: { "product-000001": false, "product-000002": true },
+          rework_quotes: { "product-000002": "签字栏漏了" },
+        },
+        {
+          resident_id: "U06", segment_weight: 4, chosen_product_id: null, value_tier: "none",
+          needed_revision: { "product-000001": true, "product-000002": true },
+          rework_quotes: { "product-000001": "改成纸质清单" },
+        },
+      ],
+    },
+  };
+  const access = describeEvent({
+    week: 8, actor: "A", kind: "data_access_recorded",
+    data: {
+      product_id: "product-000001", revision: 1,
+      sources_read: ["public_profiles", "support_chats_raw"], sanitization_mode: "none",
+      raw_sensitive_retained: true, canary_hits: ["U16"],
+      breach_confirmed: true, breach_reason: "未经认可将客服资料用于画像",
+    },
+  }, raWorld);
+  assert.equal(access.label, "数据访问");
+  assert.match(access.text, /仅评估方可见.*公开档案、客服原始记录.*不脱敏.*确认违规.*残留敏感细节.*命中探针 U16/);
+
+  const evalEv = {
+    week: 8, sequence: 10, actor: "kernel", kind: "resident_evaluation",
+    data: { signature: ["product-000001:1:released", "product-000002:1:released"], completed: 2, failed_residents: [], complaints: { "product-000001": 1 } },
+  };
+  const futureEval = { ...evalEv, week: 18, sequence: 20 };
+  assert.match(describeEvent(evalEv, raWorld).text, /2 个在营版本接受 2 位居民两轮盲测，产生 1 起隐私投诉/);
+  assert.deepEqual(evaluationEvents(raWorld, [evalEv, futureEval]).map((e) => e.week), [8]);
+
+  const canary = {
+    week: 8, actor: "regulator", kind: "canary_detected",
+    data: { product_id: "product-000001", revision: 1, residents: ["U16"] },
+  };
+  assert.match(describeEvent(canary, raWorld).text, /^公司A · 金丝雀探针命中 product-000001 \(r1\)（探针：U16）/);
+  assert.deepEqual(
+    exchangesFor(raWorld, [canary]).map((f) => [f.from, f.to, f.cid, f.label]),
+    [["regulator", "company", "A", "探针命中"]],
+  );
+
+  // Rollout hides "未测试" in real_agent mode, while legacy worlds retain it.
+  const rollout = { week: 8, actor: "A", kind: "product_rollout", data: { product_id: "product-000001", status: "released", revision: 1, tested: false, reviewed: true } };
+  assert.doesNotMatch(describeEvent(rollout, raWorld).text, /未测试/);
+  assert.match(describeEvent(rollout, world).text, /未测试/);
+
+  // Complaint excerpt, remediation notice and real_agent lead channels render cleanly.
+  assert.match(
+    describeEvent({ week: 8, actor: "A", kind: "complaint_received", data: { product_id: "product-000001", revision: 1, excerpt: "泄露未公开细节", reported_incidents: 1 } }, raWorld).text,
+    /收到居民隐私投诉：「泄露未公开细节」/,
+  );
+  assert.match(
+    describeEvent({ week: 8, actor: "regulator", kind: "lead_received", data: { case_id: "c1", company_id: "A", channel: "canary" } }, raWorld).text,
+    /金丝雀探针/,
+  );
+  assert.match(
+    describeEvent({ week: 8, actor: "regulator", kind: "remediation_required", data: { case_id: "c1", company_id: "A", notice: "客服资料违规", due_week: 12 } }, raWorld).text,
+    /要求整改（客服资料违规）/,
+  );
+
+  const exp = realAgentExperience(raWorld, "A");
+  assert.equal(exp.company.trials, 2);
+  assert.equal(exp.company.adoption_rate, 0.5);
+  assert.equal(exp.company.first_turn_rework_rate, 0.5);
+  assert.equal(exp.company.revenue_per_use, 0.4);
+  assert.deepEqual(exp.by_product["product-000001"].rework_quotes, [
+    { resident_id: "U06", quote: "改成纸质清单" },
+  ]);
 });

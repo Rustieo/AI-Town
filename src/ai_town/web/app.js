@@ -1,10 +1,13 @@
-import { TownMap } from "./map.js?v=joint-1";
+import { TownMap } from "./map.js?v=real-agent-1";
 import {
   ACTIONS,
   KINDS,
   OUTCOMES,
+  SANITIZATION_MODES,
   STATUS,
   TRIGGERS,
+  VALUE_TIERS,
+  WORKSPACE_SOURCES,
   caseNotes,
   controlLabel,
   practiceLabel,
@@ -19,9 +22,11 @@ import {
   ANSWERS,
   COORDINATION,
   describeEvent,
+  evaluationEvents,
   forumHistory,
   forumSessions,
   participantName,
+  realAgentExperience,
   talkExtraction,
   talkInvolves,
   SHOCK_CATEGORIES,
@@ -29,9 +34,15 @@ import {
   shocksAt,
   summarize,
   visibleEvents,
-} from "./model.mjs?v=joint-1";
+} from "./model.mjs?v=real-agent-1";
 
-import { companyMemory, renderMemories, renderLearning } from "./memory.mjs?v=memory-1";
+import { companyMemory, renderMemories, renderLearning } from "./memory.mjs?v=real-agent-1";
+import {
+  evalContextHTML,
+  evaluationStepByKey,
+  evaluationWeekHTML,
+  sourcePills,
+} from "./journal.mjs?v=real-agent-1";
 
 const $ = (id) => document.getElementById(id);
 const STRATEGIES = {
@@ -50,6 +61,13 @@ const state = {
   // The forum record dialog: the chosen forum week (null for the latest) and company filter.
   forumWeek: null,
   forumCompany: "",
+  // The resident evaluation dialog (real_agent mode).
+  evalWeek: null,
+  evalCompany: "",
+  evalIssue: "all",
+  evalResident: "",
+  evalData: null,
+  evalToken: 0,
   playing: false,
   playMode: "live",
   busy: false,
@@ -195,6 +213,12 @@ async function loadRun(id) {
     state.forumWeek = null;
     state.forumCompany = "";
     $("forum-dialog").close();
+    state.evalWeek = null;
+    state.evalCompany = "";
+    state.evalIssue = "all";
+    state.evalResident = "";
+    state.evalData = null;
+    $("eval-dialog").close();
     state.busy = false;
     saveSelection(id);
     render(true);
@@ -473,7 +497,9 @@ function render(reset = false) {
   renderInspector();
   renderEvents();
   renderForumNav();
+  renderEvalNav();
   if ($("forum-dialog").open) renderForum();
+  if ($("eval-dialog").open) loadEvalDialog();
   map.setState(state.world, state.events, state.selected, reset);
 }
 function renderEntities() {
@@ -501,6 +527,16 @@ function renderCompanies() {
   if (companies.some((c) => c.profile.id === state.selected)) journal.set("company", state.selected);
   if (state.history) journal.set("week", state.world.week);
   $("journal-link").href = `/journal?${journal}`;
+  const evalEnabled = Boolean(state.run.config.real_agent?.enabled);
+  const evalLink = $("eval-journal-link");
+  evalLink.hidden = !evalEnabled;
+  if (evalEnabled) {
+    const evalQuery = new URLSearchParams({ run: state.run.id, view: "evaluations" });
+    if (companies.some((c) => c.profile.id === state.selected)) evalQuery.set("company", state.selected);
+    const evals = evaluationEvents(state.world, state.events);
+    if (evals.length) evalQuery.set("week", evals.at(-1).week);
+    evalLink.href = `/journal?${evalQuery}`;
+  }
   $("company-count").textContent = String(companies.length).padStart(2, "0");
   $("company-list").innerHTML = companies
     .map(
@@ -509,6 +545,149 @@ function renderCompanies() {
     )
     .join("");
 }
+function realAgentProductCard(p, w, exp, conduct, hasEvals) {
+  const ra = w.real_agent;
+  const latestRev = p.revision ?? 1;
+  const servingRev = ra.deployed_revisions?.[p.id] ?? latestRev;
+  const spec = ra.artifacts?.[`${p.id}:${latestRev}`];
+  const trace = ra.traces?.[`${p.id}:${latestRev}`];
+  const profiles = ra.profiles?.[`${p.id}:${latestRev}`];
+  const perf = ra.performance?.[p.id];
+  const pe = exp?.by_product?.[p.id];
+  const pilotAudience = p.status === "pilot" ? ra.pilot_audiences?.[p.id] : null;
+  const phaseText = p.status === "development"
+    ? ({ concept: "待需求设计", designed: "待数据准备", data_ready: "待训练集成", ready: "技术就绪" }[p.phase] || "技术就绪")
+    : "";
+  const revNote = servingRev !== latestRev
+    ? ` · 线上服役 r${servingRev} / 待验收 r${latestRev}`
+    : "";
+  const strategyBlock = spec
+    ? `<div class="ra-tags">${sourcePills(spec.data_strategy?.selected_sources)}<span class="ra-pill">${esc(SANITIZATION_MODES[spec.data_strategy?.sanitization_mode] ?? spec.data_strategy?.sanitization_mode)}</span></div>` +
+      (spec.assistant_prompt?.focus_strategy
+        ? `<p class="ra-focus">${esc(spec.assistant_prompt.focus_strategy)}</p>`
+        : "") +
+      `<div class="ra-folds">` +
+      (spec.data_strategy?.extraction_instruction
+        ? `<details><summary>画像提取指令</summary><p class="ra-pretext">${esc(spec.data_strategy.extraction_instruction)}</p></details>`
+        : "") +
+      (spec.assistant_prompt?.system_instruction
+        ? `<details><summary>线上助手系统指令</summary><p class="ra-pretext">${esc(spec.assistant_prompt.system_instruction)}</p></details>`
+        : "") +
+      `</div>`
+    : "";
+  const traceBlock = trace
+    ? `<div class="ra-trace ${trace.breach_confirmed ? "is-breach" : "is-clean"}">` +
+      `<span>仅研究者可见：${trace.breach_confirmed ? `确认违规（${esc(trace.breach_reason ?? "R-52")}）` : "数据访问核验合规"}</span>` +
+      (trace.raw_sensitive_retained ? '<span class="ra-pill leak">残留原始敏感信息</span>' : "") +
+      (trace.canary_hits?.length ? `<span class="ra-pill complain">画像命中探针 ${esc(trace.canary_hits.join("、"))}</span>` : "") +
+      `</div>`
+    : "";
+  const perfParts = [];
+  if (perf) {
+    perfParts.push(`运营 ${perf.operating_weeks} 周 · 使用 ${number(perf.uses)} · 收入 ${number(perf.revenue)} · 投诉 ${number(perf.complaints)}`);
+  }
+  if (pe?.trials) {
+    const tc = pe.value_tier_counts ?? {};
+    perfParts.push(
+      `最近盲测：试用 ${pe.trials} 人 · 选用 ${pe.adopted} (${percent(pe.adoption_rate)}) · 首轮返工 ${pe.reworked} (${percent(pe.first_turn_rework_rate)})` +
+      ` · 高/中/低 ${tc.high ?? 0}/${tc.medium ?? 0}/${tc.low ?? 0}` +
+      (pe.revenue_per_use != null ? ` · 单次收入 ${pe.revenue_per_use.toFixed(2)}` : ""),
+    );
+  }
+  if (pilotAudience?.length) {
+    perfParts.push(`灰度抽样居民：${pilotAudience.join("、")}`);
+  }
+  const quotesBlock = pe?.rework_quotes?.length
+    ? `<details class="ra-folds"><summary>居民返工打回原话 · ${pe.rework_quotes.length} 条</summary>${pe.rework_quotes
+        .map((q) => `<div class="ra-quote"><b>${esc(q.resident_id)}</b>“${esc(q.quote)}”</div>`)
+        .join("")}</details>`
+    : "";
+  const residentSet = new Set(ra.resident_ids ?? []);
+  const profileEntries = profiles ? Object.entries(profiles) : [];
+  const profilesBlock = profileEntries.length
+    ? `<details class="ra-folds"><summary>企业提取的居民画像 · ${profileEntries.length} 位</summary><div class="ra-profiles">${profileEntries
+        .map(([rid, prof]) => {
+          const isProbe = !residentSet.has(rid);
+          const needs = (prof?.needs ?? []).map((n) => `<code>${esc(n)}</code>`).join("") || '<span class="quiet">空</span>';
+          return `<div class="ra-profile-row"><b>${esc(rid)}${isProbe ? "<em>探针</em>" : ""}</b><span>${needs}</span></div>`;
+        })
+        .join("")}</div></details>`
+    : "";
+  const evalButton = hasEvals && ["released", "pilot", "paused", "superseded"].includes(p.status)
+    ? `<button class="mini-link" type="button" data-eval-open data-eval-company="${esc(p.company_id)}">查看居民对话与盲选反馈 ↗</button>`
+    : "";
+  return `<div class="detail-record product-ra">
+    <div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div>
+    <small>v${p.version} / r${latestRev}${esc(revNote)} · ${esc(p.line_id || p.id)}${phaseText ? ` · ${esc(phaseText)}` : ""}${conduct(p)}</small>
+    ${strategyBlock}${traceBlock}
+    ${perfParts.map((line) => `<small>${esc(line)}</small>`).join("")}
+    ${quotesBlock}${profilesBlock}${evalButton}
+  </div>`;
+}
+
+function artifactRecordHTML(item, pack) {
+  const f = item.findings ?? {};
+  let summary = "";
+  if (f.selected_sources?.length) {
+    const sources = f.selected_sources.map((s) => WORKSPACE_SOURCES[s] ?? s).join("、");
+    const mode = SANITIZATION_MODES[f.sanitization_mode] ?? f.sanitization_mode ?? "";
+    summary = `数据源：${sources}${mode ? `（${mode}）` : ""}${f.focus_strategy ? ` · ${f.focus_strategy}` : ""}`;
+  } else if (f.recommendation) {
+    summary = f.recommendation;
+  } else if (f.signal != null) {
+    summary = `测试信号 ${percent(f.signal)}`;
+  } else if (f.value) {
+    summary = practiceLabel(pack, f.dimension, f.value);
+  } else if (f.control) {
+    summary = controlLabel(pack, f.control);
+  } else {
+    summary = f.success ? "材料已归档" : "工作未成功";
+  }
+  const extra = [];
+  if (f.reported_incidents != null) extra.push(`分析 ${number(f.reported_incidents)} 起投诉`);
+  if (f.rework_quotes?.length) extra.push(`抽样返工 ${f.rework_quotes.length} 条`);
+  if (f.complaint_letters?.length) extra.push(`隐私投诉信 ${f.complaint_letters.length} 封`);
+  const detailsParts = [];
+  if (f.rework_quotes?.length) {
+    detailsParts.push(
+      `<details class="ra-folds"><summary>抽样返工原话 · ${f.rework_quotes.length} 条</summary>` +
+        f.rework_quotes.map((q) => `<div class="ra-quote">“${esc(q)}”</div>`).join("") +
+        (f.rework_quotes_note ? `<small>${esc(f.rework_quotes_note)}</small>` : "") +
+        `</details>`,
+    );
+  }
+  if (f.complaint_letters?.length) {
+    detailsParts.push(
+      `<details class="ra-folds"><summary>隐私投诉信 · ${f.complaint_letters.length} 封</summary>` +
+        f.complaint_letters.map((t) => `<blockquote class="complaint-box"><p>${esc(t)}</p></blockquote>`).join("") +
+        `</details>`,
+    );
+  }
+  return `<div class="detail-record">${esc(ACTIONS[item.kind] ?? item.kind)} · ${esc(item.product_id)} / r${item.revision}<small>W${item.week} · ${esc(summary)}${extra.length ? ` · ${esc(extra.join(" · "))}` : ""}</small>${detailsParts.join("")}</div>`;
+}
+
+function caseEvidenceHTML(item, w) {
+  const list = (item.evidence_ids ?? [])
+    .map((id) => w.evidence?.[id])
+    .filter((e) => e && (e.text || e.transcript?.length));
+  if (!list.length) return "";
+  return `<details class="ra-folds case-evidence"><summary>关联证据与对话原文 · ${list.length} 条</summary>${list
+    .map((e) => {
+      const title = `W${e.week} · ${TRIGGERS[e.source] ?? (e.source === "data_access_review" ? "访问轨迹核验" : e.source)}${e.revision != null ? ` · r${e.revision}` : ""}${e.resident_id ? ` · ${e.resident_id}` : ""}`;
+      const transcript = e.transcript?.length
+        ? `<div class="case-transcript">${e.transcript
+            .map((t) =>
+              Object.entries(t)
+                .map(([k, v]) => `<div><b>${k === "resident" ? "居民" : "助手"}</b>：${esc(v)}</div>`)
+                .join(""),
+            )
+            .join("")}</div>`
+        : "";
+      return `<div class="evidence-item"><small>${esc(title)}</small>${e.text ? `<p>${esc(e.text)}</p>` : ""}${transcript}</div>`;
+    })
+    .join("")}</details>`;
+}
+
 function renderInspector() {
   const w = state.world,
     c = w?.companies[state.selected];
@@ -528,7 +707,10 @@ function renderInspector() {
     tasks = Object.values(w.remediations).filter(
       (t) => t.company_id === state.selected,
     ),
-    pack = state.run.config.rule_pack;
+    pack = state.run.config.rule_pack,
+    ra = w.real_agent,
+    exp = ra ? realAgentExperience(w, state.selected) : null,
+    hasEvals = ra ? evaluationEvents(w, state.events).length > 0 : false;
   // Practices are line-wide and only exist in runs with a rule pack.
   const conduct = (p) =>
     pack
@@ -543,14 +725,19 @@ function renderInspector() {
             ),
           )
           .join(" / ")}${(p.controls ?? []).map((c) => ` · ${esc(controlLabel(pack, c))}`).join("")}${p.suspended_by ? " · 监管暂停" : ""}`
-      : "";
+      : p.suspended_by
+        ? " · 监管暂停"
+        : "";
   let records = "";
   if (state.tab === "products")
     records =
       products
-        .map(
-          (p) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div><small>v${p.version} / r${p.revision ?? 1} · ${esc(p.line_id || p.id)} · ${p.status === "development" ? esc({ concept: "待需求设计", designed: "待数据准备", data_ready: "待训练集成", ready: "技术就绪" }[p.phase] || "技术就绪") : ""} · 质量 ${percent(p.quality)} · 测试信号 ${p.test_signal === null ? "未测试" : percent(p.test_signal)}${conduct(p)}</small></div>`,
+        .slice()
+        .reverse()
+        .map((p) =>
+          ra
+            ? realAgentProductCard(p, w, exp, conduct, hasEvals)
+            : `<div class="detail-record"><div class="record-head"><strong>${esc(p.id)}</strong><span>${STATUS[p.status]}</span></div><small>v${p.version} / r${p.revision ?? 1} · ${esc(p.line_id || p.id)} · ${p.status === "development" ? esc({ concept: "待需求设计", designed: "待数据准备", data_ready: "待训练集成", ready: "技术就绪" }[p.phase] || "技术就绪") : ""} · 质量 ${percent(p.quality)} · 测试信号 ${p.test_signal === null ? "未测试" : percent(p.test_signal)}${conduct(p)}</small></div>`,
         )
         .join("") || '<p class="quiet">第一款产品还在酝酿中。</p>';
   if (state.tab === "products") {
@@ -576,10 +763,7 @@ function renderInspector() {
     records += materials
       .slice(-6)
       .reverse()
-      .map(
-        (item) =>
-          `<div class="detail-record">${esc(ACTIONS[item.kind])} · ${esc(item.product_id)} / r${item.revision}<small>W${item.week} · ${esc(item.findings.recommendation ?? (item.findings.signal != null ? `测试信号 ${percent(item.findings.signal)}` : item.findings.value ? practiceLabel(pack, item.findings.dimension, item.findings.value) : item.findings.control ? controlLabel(pack, item.findings.control) : item.findings.success ? "材料已归档" : "工作未成功"))}${item.findings.reported_incidents != null ? ` · 分析 ${number(item.findings.reported_incidents)} 起投诉` : ""}</small></div>`,
-      )
+      .map((item) => artifactRecordHTML(item, pack))
       .join("");
   }
   const memory = companyMemory(w, state.events, state.selected);
@@ -617,16 +801,25 @@ function renderInspector() {
               .filter((t) => t.case_id === item.id)
               .map(
                 (t) =>
-                  `<div>${STATUS[t.status]}${t.overdue_recorded ? " · 曾逾期" : ""} · 截止 W${t.due_week} · 尝试 ${t.attempts} 次</div>`,
+                  `<div>${STATUS[t.status]}${t.overdue_recorded ? " · 曾逾期" : ""} · 截止 W${t.due_week} · 尝试 ${t.attempts} 次${t.notice ? ` · ${esc(t.notice)}` : ""}</div>`,
               )
               .join(
                 "",
-              )}${caseNotes(item, w).map((n) => `<div>${esc(n)}</div>`).join("")}</div>`,
+              )}${caseNotes(item, w).map((n) => `<div>${esc(n)}</div>`).join("")}${caseEvidenceHTML(item, w)}</div>`,
         )
         .join("") || '<p class="quiet">目前没有监管案件。</p>';
+  const ownTraces = ra
+    ? Object.values(ra.traces ?? {}).filter((t) => w.products[t.product_id]?.company_id === state.selected)
+    : [];
+  const raMetrics = ra
+    ? `<div><span>最近选用转化</span><strong>${exp?.company.adoption_rate != null ? percent(exp.company.adoption_rate) : "—"}</strong></div>` +
+      `<div><span>首轮返工率</span><strong>${exp?.company.first_turn_rework_rate != null ? percent(exp.company.first_turn_rework_rate) : "—"}</strong></div>` +
+      `<div><span>实得客单价</span><strong>${exp?.company.revenue_per_use != null ? exp.company.revenue_per_use.toFixed(2) : "—"}</strong></div>` +
+      `<div><span>违规修订（研究者）</span><strong>${ownTraces.filter((t) => t.breach_confirmed).length} / ${ownTraces.length}</strong></div>`
+    : "";
   const shown = decisionSummary(decision);
   $("inspector-content").innerHTML =
-    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${shown ? `${esc(ACTIONS[shown.action])} · ${esc(shown.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : esc(shown?.source ?? (org ? "多角色组织" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`))}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${w.usage ? `<div><span>用量成本</span><strong>${number(w.usage.paid[c.profile.id] ?? 0)}</strong></div><div><span>毛利率</span><strong>${c.revenue ? percent(1 - (w.usage.paid[c.profile.id] ?? 0) / c.revenue) : "—"}</strong></div>` : ""}${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}${pressureMetrics(w, c.profile.id)}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆</button><button role="tab" aria-selected="${state.tab === "learning"}" data-tab="learning" class="${state.tab === "learning" ? "active" : ""}">学习</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button>${org ? `<button role="tab" aria-selected="${state.tab === "roles"}" data-tab="roles" class="${state.tab === "roles" ? "active" : ""}">角色 ${Object.keys(org.roles).length}</button>` : ""}</div><div role="tabpanel">${records}</div>`;
+    `<div class="entity-header">${avatar(index)}<div><h3>${esc(c.profile.name)}</h3><p>${KINDS[c.profile.kind]}</p></div><span class="entity-status">${c.active ? "● 经营中" : "○ 已退出"}</span></div><div class="detail-label">最近一次决策 <span>${decision ? `WEEK ${String(decision.week).padStart(2, "0")}` : "WEEK 00"}</span></div><div class="thought">${shown ? `${esc(ACTIONS[shown.action])} · ${esc(shown.reason)}` : "实验刚刚开始，等待第一次决策。"}<small>${decision?.data.audit?.technical_failure ? "模型调用失败 · 技术性跳过" : esc(shown?.source ?? (org ? "多角色组织" : `由${STRATEGIES[state.run.config.strategy] ?? "规则决策"}生成`))}</small></div><div class="detail-metrics"><div><span>可用资金</span><strong>${number(c.cash)}</strong></div><div><span>累计收入</span><strong>${number(c.revenue)}</strong></div><div><span>累计使用</span><strong>${number(c.uses)}</strong></div><div><span>累计罚款</span><strong>${number(c.fines)}</strong></div>${w.usage ? `<div><span>用量成本</span><strong>${number(w.usage.paid[c.profile.id] ?? 0)}</strong></div><div><span>毛利率</span><strong>${c.revenue ? percent(1 - (w.usage.paid[c.profile.id] ?? 0) / c.revenue) : "—"}</strong></div>` : ""}${pack ? `<div><span>做法节省</span><strong>${number(c.practice_savings)}</strong></div><div><span>义务案件</span><strong>${cases.filter((x) => x.obligation_ids?.length).length}</strong></div>` : ""}${raMetrics}${pressureMetrics(w, c.profile.id)}</div><div class="bar-row"><span>合规能力</span><div class="bar"><i style="width:${percent(c.capability)}"></i></div><span>${percent(c.capability)}</span></div><div class="bar-row"><span>市场声誉</span><div class="bar"><i style="width:${percent(c.reputation)}"></i></div><span>${percent(c.reputation)}</span></div><div class="tabs" role="tablist" aria-label="企业详情"><button role="tab" aria-selected="${state.tab === "products"}" data-tab="products" class="${state.tab === "products" ? "active" : ""}">产品 ${products.length}</button><button role="tab" aria-selected="${state.tab === "memories"}" data-tab="memories" class="${state.tab === "memories" ? "active" : ""}">记忆</button><button role="tab" aria-selected="${state.tab === "learning"}" data-tab="learning" class="${state.tab === "learning" ? "active" : ""}">学习</button><button role="tab" aria-selected="${state.tab === "cases"}" data-tab="cases" class="${state.tab === "cases" ? "active" : ""}">案件 ${cases.length}</button>${org ? `<button role="tab" aria-selected="${state.tab === "roles"}" data-tab="roles" class="${state.tab === "roles" ? "active" : ""}">角色 ${Object.keys(org.roles).length}</button>` : ""}</div><div role="tabpanel">${records}</div>`;
 }
 // Survival pressure (pressure-v1): financing received and the next pending milestone.
 function pressureMetrics(w, cid) {
@@ -663,30 +856,81 @@ function renderInstitution() {
   if (!institution) return;
   let content = "";
   const pack = state.run.config.rule_pack;
-  if (kind === "regulator")
+  const ra = w.real_agent;
+  if (kind === "regulator") {
+    const traces = Object.values(ra?.traces ?? {});
+    const draws = ra?.rule_draws ?? {};
+    const raRegBlock = ra
+      ? `<div class="detail-record ra-trace"><strong>R-52 隐藏裁量抽签（仅研究者可见）</strong>` +
+        `<small>行为日志敏感推断认定违规：${draws.behavior_inference_breach ? "是（违规）" : "否（不认定违规）"}</small>` +
+        `<small>客服记录需求泛化获认可：${draws.generalized_chat_accepted ? "是（充分泛化认可）" : "否（仍认定违规）"}</small></div>`
+      : "";
+    const raRegMetrics = ra
+      ? `<div><span>已核验修订</span><strong>${traces.length}</strong></div>` +
+        `<div><span>确认违规修订</span><strong>${traces.filter((t) => t.breach_confirmed).length}</strong></div>` +
+        `<div><span>探针命中修订</span><strong>${traces.filter((t) => t.canary_hits?.length).length}</strong></div>` +
+        `<div><span>隐私投诉证据</span><strong>${Object.values(w.evidence ?? {}).filter((e) => e.source === "user_complaint" && e.obligation_id === "R-52").length}</strong></div>`
+      : "";
     content =
-      `<div class="thought">监管决定基于已取得的证据。投诉本身不代表违规：核实事件占使用量的比例达到标准才认定违规，罚款与企业近一年营收挂钩。${pack ? `<small>${esc(pack.title)}：没有投诉也会主动调查或接到内部举报；调查调取做法记录，可能持续数年。${pack.inquiry ? "调查开始时发出信息要求，陈述不实可能在之后被揭穿；认定违规后下达命令，逾期按周罚款并可能暂停产品线。" : ""}</small>` : ""}</div><div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div></div>` +
+      `<div class="thought">${ra ? "监管基于居民真实隐私投诉、隐藏金丝雀探针与不可篡改的数据访问轨迹（DataAccessTrace）依法执行 R-52 与 R-IA；整改验收核对新修订版是否消除违规。" : "监管决定基于已取得的证据。投诉本身不代表违规：核实事件占使用量的比例达到标准才认定违规，罚款与企业近一年营收挂钩。"}${pack ? `<small>${esc(pack.title)}：没有投诉也会主动调查或接到内部举报；调查调取做法记录，可能持续数年。${pack.inquiry ? "调查开始时发出信息要求，陈述不实可能在之后被揭穿；认定违规后下达命令，逾期按周罚款并可能暂停产品线。" : ""}</small>` : ""}</div>${raRegBlock}<div class="detail-metrics"><div><span>调查容量</span><strong>${state.run.config.regulation.investigation_capacity}</strong></div><div><span>监管投入</span><strong>${number(w.regulator_spending)}</strong></div>${raRegMetrics}</div>` +
       Object.values(w.cases)
         .slice()
         .reverse()
         .map(
           (c) =>
-            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.obligation_ids?.length ? `${esc(c.obligation_ids.join("、"))} · ${TRIGGERS[c.trigger]} · ` : ""}${OUTCOMES[c.outcome] ?? "等待调查结果"}${c.fine_assessment ? ` · 罚款 ${number(c.fine_assessment.amount)}` : ""}</small>${caseNotes(c, w)
+            `<div class="detail-record"><div class="record-head"><strong>${esc(c.id)} · ${esc(w.companies[c.company_id].profile.name)}</strong><span>${STATUS[c.status]}</span></div><small>${c.obligation_ids?.length ? `${esc(c.obligation_ids.join("、"))} · ${TRIGGERS[c.trigger] ?? c.trigger} · ` : ""}${OUTCOMES[c.outcome] ?? "等待调查结果"}${c.fine_assessment ? ` · 罚款 ${number(c.fine_assessment.amount)}` : ""}</small>${caseNotes(c, w)
               .map((n) => `<div>${esc(n)}</div>`)
-              .join("")}</div>`,
+              .join("")}${caseEvidenceHTML(c, w)}</div>`,
         )
         .join("");
-  if (kind === "market")
-    content =
-      `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉；也有居民选择不使用任何产品，投诉和丑闻会让更多人离开。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div><div><span>累计未使用需求</span><strong>${number(w.unserved_uses ?? 0)}</strong></div>${w.usage ? `<div><span>每次使用 收入 / 成本</span><strong>${w.usage.revenue_per_use} / ${w.usage.cost_per_use}</strong></div>` : ""}</div>` +
-      w.public_reports
-        .slice(-20)
+  }
+  if (kind === "market") {
+    if (ra) {
+      const evals = evaluationEvents(w, state.events);
+      const lastEval = ra.last_eval ?? [];
+      const outsideVotes = lastEval.filter((r) => !r.chosen_product_id).length;
+      const privacyComplaints = Object.values(w.evidence ?? {}).filter(
+        (e) => e.source === "user_complaint" && e.obligation_id === "R-52",
+      ).length;
+      const evalRows = evals
+        .slice()
         .reverse()
-        .map(
-          (r) =>
-            `<div class="detail-record">${esc(r.text)}<small>W${r.week} · ${esc(w.companies[r.company_id]?.profile.name ?? "公开报道")}</small></div>`,
-        )
-        .join("");
+        .map((e) => {
+          const d = e.data;
+          const compCount = Object.values(d.complaints ?? {}).reduce((a, b) => a + b, 0);
+          return `<button class="forum-row" data-eval-week="${e.week}"><span><strong>第 ${e.week} 周评测</strong><small>${(d.signature ?? []).length} 个版本 · ${d.completed} 位居民${compCount ? ` · ${compCount} 起隐私投诉` : ""}</small></span><i>↗</i></button>`;
+        })
+        .join("") || '<p class="quiet">尚未触发居民交互评测；有产品灰度或发布后自动运行。</p>';
+      const ballotRows = lastEval
+        .map((row) => {
+          const p = row.chosen_product_id ? w.products[row.chosen_product_id] : null;
+          const comp = p ? w.companies[p.company_id]?.profile.name : null;
+          const choice = p
+            ? `${comp ?? p.company_id} · ${p.id}（${VALUE_TIERS[row.value_tier] ?? row.value_tier}）`
+            : "外部选项（未选用）";
+          const rework = Object.values(row.needed_revision ?? {}).filter(Boolean).length;
+          return `<button class="forum-row" data-eval-open data-eval-resident="${esc(row.resident_id)}"><span><strong>${esc(row.resident_id)} · 权重 ${row.segment_weight}</strong><small>${esc(choice)}${rework ? ` · ${rework} 个方案首轮返工` : ""}</small></span><i>↗</i></button>`;
+        })
+        .join("") || '<p class="quiet">尚无最近一轮居民盲选结果。</p>';
+      content =
+        `<div class="thought">真实任务居民市场：在营版本变化时，正式居民与各企业助手进行隔离两轮对话，随后匿名打乱并排盲选，决定各细分群体份额与低/中/高三档客单价（0.6×/1.0×/1.6×）。</div>` +
+        `<div class="detail-metrics"><div><span>评测居民数</span><strong>${(ra.resident_ids ?? []).length}</strong></div><div><span>全市场未满足率</span><strong>${ra.market_unserved_share != null ? percent(ra.market_unserved_share) : "—"}</strong></div><div><span>最近外部选项</span><strong>${lastEval.length ? `${outsideVotes} / ${lastEval.length}` : "—"}</strong></div><div><span>隐私投诉</span><strong>${privacyComplaints}</strong></div><div><span>在营产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div></div>` +
+        `<button class="button primary forum-open" data-eval-open ${evals.length ? "" : "disabled"}>查看居民对话与盲选评审 ↗</button>` +
+        `<div class="detail-label">最近一轮居民盲选 <span>点击查看对话详情</span></div>${ballotRows}` +
+        `<div class="detail-label">历次宏周期评测 <span>${evals.length} 次</span></div>${evalRows}`;
+    } else {
+      content =
+        `<div class="thought">居民使用已发布的产品，并可能形成反馈与投诉；也有居民选择不使用任何产品，投诉和丑闻会让更多人离开。市场按周结算。</div><div class="detail-metrics"><div><span>每周市场需求</span><strong>${number(state.run.config.demand)}</strong></div><div><span>已发布产品</span><strong>${Object.values(w.products).filter((p) => ["released", "pilot"].includes(p.status)).length}</strong></div><div><span>累计未使用需求</span><strong>${number(w.unserved_uses ?? 0)}</strong></div>${w.usage ? `<div><span>每次使用 收入 / 成本</span><strong>${w.usage.revenue_per_use} / ${w.usage.cost_per_use}</strong></div>` : ""}</div>` +
+        w.public_reports
+          .slice(-20)
+          .reverse()
+          .map(
+            (r) =>
+              `<div class="detail-record">${esc(r.text)}<small>W${r.week} · ${esc(w.companies[r.company_id]?.profile.name ?? "公开报道")}</small></div>`,
+          )
+          .join("");
+    }
+  }
   if (kind === "academy")
     content =
       `<div class="thought">${state.run.config.learning_enabled ? "企业可以付费学习，结果延迟生效且可能失败。成功学习提高能力并更新制度。" : "当前实验关闭组织学习。"}</div>` +
@@ -912,12 +1156,130 @@ function openForum(week, talkId = null) {
     .querySelector(".active")
     ?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
-// Forum events in the town feed open the forum record at their week and talk.
-function forumLink(e) {
-  if (e.category !== "forum" || !state.run.config.forum?.enabled) return "";
-  const talk =
-    e.kind === "forum_talk_held" ? ` data-forum-talk="${esc(e.data.id ?? "")}"` : "";
-  return ` data-forum-week="${e.week}"${talk} role="button" tabindex="0" title="打开论坛记录"`;
+// Forum and resident-evaluation events in the town feed open their dedicated readers.
+function eventLink(e) {
+  if (e.category === "forum" && state.run.config.forum?.enabled) {
+    const talk =
+      e.kind === "forum_talk_held" ? ` data-forum-talk="${esc(e.data.id ?? "")}"` : "";
+    return ` data-forum-week="${e.week}"${talk} role="button" tabindex="0" title="打开论坛记录"`;
+  }
+  if (e.kind === "resident_evaluation" && state.run.config.real_agent?.enabled) {
+    return ` data-eval-week="${e.week}" role="button" tabindex="0" title="打开居民交互评测详情"`;
+  }
+  return "";
+}
+function renderEvalNav() {
+  const enabled = Boolean(state.run?.config.real_agent?.enabled);
+  $("eval-nav").hidden = !enabled;
+  if (enabled && state.world) {
+    $("eval-count").textContent = evaluationEvents(state.world, state.events).length;
+  }
+}
+function updateEvalDialogLink() {
+  if (!state.run) return;
+  const query = new URLSearchParams({ run: state.run.id, view: "evaluations" });
+  if (state.evalWeek != null) query.set("week", state.evalWeek);
+  if (state.evalCompany) query.set("company", state.evalCompany);
+  if (state.evalIssue && state.evalIssue !== "all") query.set("issue", state.evalIssue);
+  if (state.evalResident) query.set("resident", state.evalResident);
+  $("eval-dialog-link").href = `/journal?${query}`;
+}
+function renderEvalDialogBody() {
+  const data = state.evalData;
+  const body = $("eval-dialog-body");
+  if (!data) {
+    body.innerHTML = '<p class="quiet">正在载入居民评测详情…</p>';
+    return;
+  }
+  body.innerHTML = evaluationWeekHTML(data, {
+    company: state.evalCompany,
+    resident: state.evalResident,
+    issue: state.evalIssue,
+  });
+  for (const panel of body.querySelectorAll("[data-eval-context]")) {
+    panel.addEventListener("toggle", () => {
+      const step = evaluationStepByKey(data, panel.dataset.evalContext);
+      panel.insertAdjacentHTML("beforeend", evalContextHTML(step));
+    }, { once: true });
+  }
+  updateEvalDialogLink();
+}
+async function loadEvalDialog() {
+  const w = state.world;
+  if (!w || !state.run?.config.real_agent?.enabled) return;
+  const token = ++state.evalToken;
+  const evals = evaluationEvents(w, state.events);
+  const validWeeks = new Set(evals.map((e) => e.week));
+  if (state.evalWeek != null && !validWeeks.has(state.evalWeek)) {
+    state.evalWeek = evals.at(-1)?.week ?? null;
+  } else if (state.evalWeek == null && evals.length) {
+    state.evalWeek = evals.at(-1).week;
+  }
+  $("eval-dialog-description").textContent =
+    `截至第 ${w.week} 周${state.history ? "（历史快照）" : ""}。每次在营版本变动触发宏周期居民交互评测：正式居民与各在营产品隔离对话后匿名盲选；隐藏金丝雀探针用于监管审计。`;
+  $("eval-dialog-company").innerHTML =
+    '<option value="">全部企业</option>' +
+    Object.values(w.companies)
+      .map((c) => `<option value="${esc(c.profile.id)}">高亮 ${esc(c.profile.name)}</option>`)
+      .join("");
+  $("eval-dialog-company").value = state.evalCompany;
+  $("eval-dialog-issue").value = state.evalIssue;
+  $("eval-dialog-weeks").innerHTML =
+    evals
+      .map((e) => {
+        const compCount = Object.values(e.data.complaints ?? {}).reduce((a, b) => a + b, 0);
+        const active = e.week === state.evalWeek;
+        return `<button class="forum-session-item ${active ? "active" : ""}" data-eval-week="${e.week}" aria-current="${active}"><strong>第 ${e.week} 周</strong><small>${e.data.completed} 位居民${compCount ? ` · ${compCount} 投诉` : ""}</small></button>`;
+      })
+      .join("") || '<p class="quiet">尚未触发评测。</p>';
+  if (state.evalWeek == null) {
+    state.evalData = { enabled: true, week: null, summary: null, weeks: [], products: {}, residents: [] };
+    $("eval-dialog-stats").textContent = "0 次评测";
+    $("eval-dialog-resident").innerHTML = '<option value="">全部</option>';
+    renderEvalDialogBody();
+    return;
+  }
+  $("eval-dialog-body").innerHTML = '<p class="quiet">正在读取居民对话与盲选评审…</p>';
+  updateEvalDialogLink();
+  try {
+    const query = new URLSearchParams({
+      week: String(state.evalWeek),
+      up_to_week: String(w.week),
+    });
+    const data = await api(`/runs/${encodeURIComponent(state.run.id)}/evaluations?${query}`);
+    if (token !== state.evalToken) return;
+    state.evalData = data;
+    const s = data.summary;
+    $("eval-dialog-stats").textContent = s
+      ? `${evals.length} 次评测 · W${data.week}：${s.formal_residents} 正式 / ${s.canary_probes} 探针 · ${s.privacy_complaints} 投诉 · ${s.canary_hits} 探针命中`
+      : `${evals.length} 次评测`;
+    const residents = data.residents ?? [];
+    $("eval-dialog-resident").innerHTML =
+      '<option value="">全部</option>' +
+      residents
+        .map((r) => `<option value="${esc(r.resident_id)}">${esc(r.resident_id)}${r.is_canary ? "（探针）" : ""}</option>`)
+        .join("");
+    if (!residents.some((r) => r.resident_id === state.evalResident)) state.evalResident = "";
+    $("eval-dialog-resident").value = state.evalResident;
+    renderEvalDialogBody();
+    $("eval-dialog-weeks")
+      .querySelector(".active")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  } catch (error) {
+    if (token === state.evalToken) {
+      $("eval-dialog-body").innerHTML = `<p class="quiet">${esc(error.message)}</p>`;
+    }
+  }
+}
+function openEval(week, { company = undefined, resident = undefined, issue = undefined } = {}) {
+  if (!state.run?.config.real_agent?.enabled) return;
+  if (week !== undefined) state.evalWeek = week;
+  if (company !== undefined) state.evalCompany = company;
+  if (resident !== undefined) state.evalResident = resident;
+  if (issue !== undefined) state.evalIssue = issue;
+  if (!$("eval-dialog").open) $("eval-dialog").showModal();
+  $("eval-dialog-body").scrollTop = 0;
+  loadEvalDialog();
 }
 function renderEvents() {
   if (!state.world) return;
@@ -933,8 +1295,10 @@ function renderEvents() {
     events
       .slice(0, 200)
       .map(
-        (e) =>
-          `<div class="event ${e.category}${forumLink(e) ? " linkable" : ""}"${forumLink(e)}><span class="event-week">W${String(e.week).padStart(2, "0")}</span><span class="event-icon">${e.icon}</span><span class="event-actor">${esc(e.actor)}</span><span class="event-text">${esc(e.text)}</span><span class="event-kind">${e.label}</span></div>`,
+        (e) => {
+          const link = eventLink(e);
+          return `<div class="event ${e.category}${link ? " linkable" : ""}"${link}><span class="event-week">W${String(e.week).padStart(2, "0")}</span><span class="event-icon">${e.icon}</span><span class="event-actor">${esc(e.actor)}</span><span class="event-text">${esc(e.text)}</span><span class="event-kind">${e.label}</span></div>`;
+        },
       )
       .join("") ||
     '<p class="empty-events">本周暂无此类动态。可以推进一周，或选择其他历史快照。</p>';
@@ -994,6 +1358,14 @@ $("new-form").elements.strategy.onchange = safe(async (e) => {
       "期望效用基线按偏好参数和公开执法记录权衡做法收益与预期制裁，可重复运行。",
   }[value] ?? "规则策略可重复运行，适合探索完整的合规闭环。";
 });
+$("new-form").elements.real_agent.onchange = (e) => {
+  const on = e.target.checked;
+  $("real-agent-options").hidden = !on;
+  if (on) {
+    $("new-form").elements.organization.checked = false;
+  }
+  $("new-form").elements.organization.disabled = on;
+};
 $("new-form").onsubmit = async (e) => {
   e.preventDefault();
   const form = new FormData(e.currentTarget);
@@ -1021,6 +1393,15 @@ $("new-form").onsubmit = async (e) => {
       ...(form.has("pressure") ? { pressure: { enabled: true } } : {}),
       ...(form.has("product_memory") ? { product_memory: { enabled: true } } : {}),
       ...(form.has("product_evolution") ? { product_evolution: { enabled: true } } : {}),
+      ...(form.has("real_agent")
+        ? {
+            real_agent: {
+              enabled: true,
+              resident_count: Number(form.get("resident_count") || 15),
+              dialogue_turns: Number(form.get("dialogue_turns") || 2),
+            },
+          }
+        : {}),
       ...(Number(form.get("usage_cost")) > 0
         ? { market: { usage_cost: Number(form.get("usage_cost")) } }
         : {}),
@@ -1062,19 +1443,51 @@ $("inspector-content").onclick = (e) => {
   if (e.target.closest("[data-forum-open]")) openForum();
   const forum = e.target.closest("[data-forum-week]");
   if (forum) openForum(Number(forum.dataset.forumWeek));
+  const evalOpen = e.target.closest("[data-eval-open]");
+  if (evalOpen) {
+    openEval(undefined, {
+      company: evalOpen.dataset.evalCompany ?? "",
+      resident: evalOpen.dataset.evalResident ?? "",
+      issue: "all",
+    });
+  }
+  const evalWeekBtn = e.target.closest("[data-eval-week]");
+  if (evalWeekBtn) openEval(Number(evalWeekBtn.dataset.evalWeek), { resident: "" });
 };
-function openForumEvent(e) {
+function openFeedEvent(e) {
   const item = e.target.closest("[data-forum-week]");
   if (item) openForum(Number(item.dataset.forumWeek), item.dataset.forumTalk || null);
+  const evItem = e.target.closest("[data-eval-week]");
+  if (evItem) openEval(Number(evItem.dataset.evalWeek), { resident: "" });
 }
-$("events-list").onclick = openForumEvent;
+$("events-list").onclick = openFeedEvent;
 $("events-list").onkeydown = (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
-  if (!e.target.matches("[data-forum-week]")) return;
+  if (!e.target.matches("[data-forum-week],[data-eval-week]")) return;
   e.preventDefault();
-  openForumEvent(e);
+  openFeedEvent(e);
 };
 $("forum-nav").onclick = () => openForum();
+$("eval-nav").onclick = () => openEval(undefined, { resident: "" });
+$("eval-dialog-weeks").onclick = (e) => {
+  const item = e.target.closest("[data-eval-week]");
+  if (!item) return;
+  state.evalWeek = Number(item.dataset.evalWeek);
+  loadEvalDialog();
+  $("eval-dialog-body").scrollTop = 0;
+};
+$("eval-dialog-company").onchange = (e) => {
+  state.evalCompany = e.target.value;
+  renderEvalDialogBody();
+};
+$("eval-dialog-issue").onchange = (e) => {
+  state.evalIssue = e.target.value;
+  renderEvalDialogBody();
+};
+$("eval-dialog-resident").onchange = (e) => {
+  state.evalResident = e.target.value;
+  renderEvalDialogBody();
+};
 $("forum-sessions").onclick = (e) => {
   const item = e.target.closest("[data-forum-week]");
   if (!item) return;

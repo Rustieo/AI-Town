@@ -3,7 +3,7 @@ import {
   exchangesFor,
   forumWeek,
   shocksAt,
-} from "./model.mjs?v=joint-1";
+} from "./model.mjs?v=real-agent-1";
 import { reconcileCharacters, advanceCharacters } from "./motion.mjs?v=joint-1";
 import { zoomAt, spriteFrame } from "./camera.mjs?v=joint-1";
 const W = 960,

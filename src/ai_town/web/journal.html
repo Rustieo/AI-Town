@@ -4,11 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#191622" />
-  <title>企业决策日志 · AI Town</title>
+  <title>企业决策与居民评测日志 · AI Town</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/styles.css?v=journal-1" />
-  <link rel="stylesheet" href="/static/journal.css" />
-  <script type="module" src="/static/journal.js"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=real-agent-1" />
+  <link rel="stylesheet" href="/static/journal.css?v=real-agent-1" />
+  <script type="module" src="/static/journal.js?v=real-agent-1"></script>
 </head>
 <body class="journal">
   <div class="journal-shell">
@@ -19,21 +19,58 @@
     </header>
     <main>
       <section class="journal-cover">
-        <h1>企业决策日志</h1>
+        <h1>企业决策与居民评测日志</h1>
       </section>
       <div class="journal-layout">
-        <aside aria-label="实验与企业选择">
+        <aside aria-label="实验与主体选择">
           <label class="section-title" for="runs">实验档案</label>
           <select id="runs" disabled><option>正在载入…</option></select>
           <h2 class="section-title">企业名册</h2>
           <div id="roster"></div>
+          <div id="residents-nav" hidden>
+            <h2 class="section-title">居民交互评测</h2>
+            <button id="eval-button" class="roster-firm" type="button" aria-pressed="false">
+              <span class="avatar" aria-hidden="true">◎</span>
+              <span><strong>居民对话与反馈</strong><small id="eval-nav-meta">两轮盲测 · 投诉 · 探针</small></span>
+            </button>
+          </div>
         </aside>
         <section class="records" aria-labelledby="record-title">
           <header class="record-bar">
             <div><h2 id="record-title">决策时间线</h2><p id="record-meta"></p></div>
-            <label>查看周次 <select id="weeks" disabled><option value="">全部周次</option></select></label>
+            <div class="record-controls">
+              <div id="company-controls" class="control-group">
+                <label id="kind-wrap" hidden>记录类型
+                  <select id="kind-filter">
+                    <option value="main">核心决策与策略（不含逐人画像）</option>
+                    <option value="all">全部交互（含逐人画像）</option>
+                    <option value="decision">仅每周决策、论坛与复盘</option>
+                    <option value="workspace">仅工作区工程（含画像）</option>
+                    <option value="profile">仅逐人画像提取</option>
+                  </select>
+                </label>
+                <label>查看周次 <select id="weeks" disabled><option value="">全部周次</option></select></label>
+              </div>
+              <div id="eval-controls" class="control-group" hidden>
+                <label>评测周次 <select id="eval-weeks" disabled><option value="">暂无评测</option></select></label>
+                <label>高亮企业 <select id="eval-company"><option value="">全部企业</option></select></label>
+                <label>筛选视角
+                  <select id="eval-issue">
+                    <option value="all">全部居民与探针</option>
+                    <option value="formal">仅正式居民</option>
+                    <option value="privacy">隐私异常（投诉/泄露/探针）</option>
+                    <option value="complaint">仅正式投诉</option>
+                    <option value="rework">仅首轮返工</option>
+                    <option value="outside">仅外部选项（未选用）</option>
+                    <option value="canary">仅金丝雀探针</option>
+                  </select>
+                </label>
+                <label>指定居民 <select id="eval-resident"><option value="">全部</option></select></label>
+              </div>
+            </div>
           </header>
           <ol id="timeline" aria-label="按发生顺序排列的交互"></ol>
+          <div id="eval-board" hidden aria-label="宏周期居民交互评测详情"></div>
           <p id="notice" role="status">正在读取实验档案…</p>
           <button id="more" class="button" hidden>继续读取 ↓</button>
           <button id="retry" class="button" hidden>重新载入</button>

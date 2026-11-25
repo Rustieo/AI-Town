@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from .journal import journal_step
+from .journal import evaluation_week_view, journal_step
 from .models import Event, Scenario, World
 
 
@@ -164,11 +164,35 @@ class Store:
             )
             return [{"sequence": r["sequence"], **json.loads(r["payload"])} for r in rows]
 
-    def decision_journal(self, run_id: str, company: str, week: int | None, after: int, limit: int):
+    def decision_journal(
+        self,
+        run_id: str,
+        company: str,
+        week: int | None,
+        after: int,
+        limit: int,
+        kind: str | None = None,
+    ):
         """Read committed inputs in event order, including a company's forum delegate."""
         run = self.get(run_id)
         if not any(c["id"] == company for c in run["config"]["companies"]):
             raise KeyError(company)
+        kind_clauses = {
+            None: "e.kind IN ('decision','role_call','product_memory_reflected','workspace_call')",
+            "all": "e.kind IN ('decision','role_call','product_memory_reflected','workspace_call')",
+            "main": (
+                "e.kind IN ('decision','role_call','product_memory_reflected','workspace_call') "
+                "AND NOT (e.kind='workspace_call' AND json_extract(e.payload,'$.data.stage')='profile')"
+            ),
+            "decision": "e.kind IN ('decision','role_call','product_memory_reflected')",
+            "workspace": "e.kind = 'workspace_call'",
+            "profile": (
+                "e.kind = 'workspace_call' AND json_extract(e.payload,'$.data.stage') = 'profile'"
+            ),
+        }
+        if kind not in kind_clauses:
+            raise ValueError(f"unknown journal kind filter: {kind}")
+        where_kind = kind_clauses[kind]
         where_week = "AND e.week = ?" if week is not None else ""
         args = [run_id, after, company + ":agent", company + ":ceo", company]
         if week is not None:
@@ -182,7 +206,7 @@ class Store:
                 f"""SELECT e.sequence,e.payload,v.view FROM events e
                     LEFT JOIN role_views v USING (run_id,event_id)
                     WHERE e.run_id=? AND e.sequence>?
-                    AND e.kind IN ('decision','role_call','product_memory_reflected','workspace_call')
+                    AND {where_kind}
                     AND CASE WHEN e.kind='role_call' AND json_extract(e.payload,'$.actor')='forum'
                         AND instr(json_extract(e.payload,'$.data.role'), ':') > 0
                         THEN json_extract(e.payload,'$.data.role') IN (?,?)
@@ -201,4 +225,115 @@ class Store:
             "latest_week": latest_week,
             "events": events,
             "next_after": rows[limit - 1]["sequence"] if len(rows) > limit else None,
+        }
+
+    def resident_evaluations(
+        self,
+        run_id: str,
+        week: int | None = None,
+        up_to_week: int | None = None,
+        company: str | None = None,
+        resident: str | None = None,
+    ) -> dict:
+        """Read macro-cycle resident trials, blind choices, complaints and canary probes."""
+        run = self.get(run_id)
+        if company is not None and not any(c["id"] == company for c in run["config"]["companies"]):
+            raise KeyError(company)
+        with self.connect() as db:
+            db.execute("BEGIN")
+            latest_week = db.execute(
+                "SELECT MAX(week) FROM snapshots WHERE run_id=?", (run_id,)
+            ).fetchone()[0]
+            enabled = bool((run["config"].get("real_agent") or {}).get("enabled"))
+            if not enabled:
+                return {
+                    "enabled": False,
+                    "latest_week": latest_week,
+                    "weeks": [],
+                    "week": None,
+                    "summary": None,
+                    "products": {},
+                    "residents": [],
+                }
+            cap_week = min(latest_week, up_to_week) if up_to_week is not None else latest_week
+            eval_rows = db.execute(
+                "SELECT week, payload FROM events WHERE run_id=? AND kind='resident_evaluation' "
+                "AND week <= ? ORDER BY week, sequence",
+                (run_id, cap_week),
+            ).fetchall()
+            canary_rows = db.execute(
+                "SELECT week, payload FROM events WHERE run_id=? AND kind='canary_detected' "
+                "AND week <= ? ORDER BY week, sequence",
+                (run_id, cap_week),
+            ).fetchall()
+            canaries_by_week: dict[int, list[dict]] = {}
+            for row in canary_rows:
+                canaries_by_week.setdefault(row["week"], []).append(json.loads(row["payload"]))
+            eval_by_week = {row["week"]: json.loads(row["payload"]) for row in eval_rows}
+            weeks = [
+                {
+                    "week": w,
+                    "signature": list(ev["data"].get("signature") or ()),
+                    "completed": ev["data"].get("completed", 0),
+                    "failed_residents": list(ev["data"].get("failed_residents") or ()),
+                    "complaints": dict(ev["data"].get("complaints") or {}),
+                    "canary_detections": [c["data"] for c in canaries_by_week.get(w, ())],
+                }
+                for w, ev in eval_by_week.items()
+            ]
+            if week is not None:
+                selected_week = week if week <= cap_week else None
+            else:
+                selected_week = weeks[-1]["week"] if weeks else None
+            if selected_week is None:
+                return {
+                    "enabled": True,
+                    "latest_week": latest_week,
+                    "weeks": weeks,
+                    "week": None,
+                    "summary": None,
+                    "products": {},
+                    "residents": [],
+                }
+            call_rows = db.execute(
+                "SELECT payload FROM events WHERE run_id=? AND kind='resident_call' "
+                "AND week=? ORDER BY sequence",
+                (run_id, selected_week),
+            ).fetchall()
+        resident_calls = [json.loads(row["payload"]) for row in call_rows]
+        if not resident_calls and selected_week not in eval_by_week:
+            return {
+                "enabled": True,
+                "latest_week": latest_week,
+                "weeks": weeks,
+                "week": selected_week,
+                "summary": None,
+                "products": {},
+                "residents": [],
+            }
+        try:
+            world = self.snapshot(run_id, selected_week)
+        except KeyError:
+            world = self.snapshot(run_id)
+        detail = evaluation_week_view(
+            selected_week,
+            eval_by_week.get(selected_week),
+            resident_calls,
+            canaries_by_week.get(selected_week, []),
+            world,
+            run["metadata"],
+        )
+        residents = detail["residents"]
+        if company is not None:
+            residents = [
+                r for r in residents if any(t.get("company_id") == company for t in r["trials"])
+            ]
+        if resident is not None:
+            residents = [r for r in residents if r["resident_id"] == resident]
+        detail["residents"] = residents
+        return {
+            "enabled": True,
+            "latest_week": latest_week,
+            "weeks": weeks,
+            **detail,
         }

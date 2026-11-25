@@ -163,3 +163,125 @@ def test_older_role_record_without_view_and_model_review():
     step = journal_step(review, {})
     assert step["source_check_failed"] and step["output"] == []
     assert step["messages"] is None
+
+
+def test_real_agent_journal_filters_and_evaluations_api(tmp_path):
+    client = TestClient(create_app(Settings(database=str(tmp_path / "real_agent.db"))))
+    plain = client.post("/runs", json={"weeks": 2, "strategy": "rules"}).json()
+    plain_eval = client.get(f"/runs/{plain['id']}/evaluations").json()
+    assert plain_eval["enabled"] is False and plain_eval["weeks"] == []
+
+    run = client.post(
+        "/runs",
+        json={
+            "weeks": 10,
+            "strategy": "rules",
+            "decision_interval": 1,
+            "real_agent": {"enabled": True, "resident_count": 3, "dialogue_turns": 2},
+        },
+    ).json()
+    url = f"/runs/{run['id']}"
+    assert client.post(f"{url}/step", json={"steps": 10}).status_code == 200
+
+    # Journal kind filters separate per-resident profile calls from main company decisions/stages.
+    all_steps = client.get(f"{url}/journal?company=A&limit=50").json()["events"]
+    main_steps = client.get(f"{url}/journal?company=A&kind=main&limit=50").json()["events"]
+    prof_steps = client.get(f"{url}/journal?company=A&kind=profile&limit=50").json()["events"]
+    ws_steps = client.get(f"{url}/journal?company=A&kind=workspace&limit=50").json()["events"]
+    assert prof_steps and all(
+        s["kind"] == "workspace_call" and s["stage"] == "profile" for s in prof_steps
+    )
+    assert all(s["sources_read"] == ["public_profiles"] for s in prof_steps)
+    assert not any(s["kind"] == "workspace_call" and s["stage"] == "profile" for s in main_steps)
+    assert len(main_steps) + len(prof_steps) == len(all_steps)
+    assert all(s["kind"] == "workspace_call" for s in ws_steps)
+    assert client.get(f"{url}/journal?company=A&kind=invalid").status_code == 400
+
+    # Evaluations endpoint returns grouped resident trials, blind choices, probes and respects replay cap.
+    ev = client.get(f"{url}/evaluations").json()
+    assert ev["enabled"] is True and len(ev["weeks"]) >= 2
+    first_week = ev["weeks"][0]["week"]
+    later_week = ev["weeks"][-1]["week"]
+    assert later_week > first_week
+    # Historical replay at first_week must never leak later evaluation weeks.
+    hist = client.get(f"{url}/evaluations?up_to_week={first_week}").json()
+    assert [w["week"] for w in hist["weeks"]] == [first_week]
+    assert hist["week"] == first_week
+    future_req = client.get(f"{url}/evaluations?week={later_week}&up_to_week={first_week}").json()
+    assert future_req["week"] is None and future_req["residents"] == []
+
+    formal = [r for r in ev["residents"] if not r["is_canary"]]
+    assert len(formal) == 3
+    for r in formal:
+        assert r["opening_query"] and r["hard_constraints"] and r["private_secrets"]
+        assert r["blind_choice"] is not None and r["blind_choice"]["kind"] == "resident_call"
+        assert r["trials"]
+        for trial in r["trials"]:
+            assert trial["needs"]
+            stages = [t["stage"] for t in trial["turns"]]
+            assert stages[0] == "opening_query" and "first_reply" in stages
+            assert trial["review"] is not None
+
+    # Canaries appear in the week a product was first full-released.
+    first_eval = client.get(f"{url}/evaluations?week={first_week}").json()
+    canaries = [r for r in first_eval["residents"] if r["is_canary"]]
+    assert len(canaries) == 3
+    assert all(c["canary"]["marker"] for c in canaries)
+
+    # Company and resident filters work cleanly and reject unknown companies.
+    filtered = client.get(f"{url}/evaluations?week={first_week}&company=A").json()
+    assert filtered["residents"] and all(
+        any(t["company_id"] == "A" for t in r["trials"]) for r in filtered["residents"]
+    )
+    one_rid = formal[0]["resident_id"]
+    single_res = client.get(f"{url}/evaluations?week={later_week}&resident={one_rid}").json()
+    assert [r["resident_id"] for r in single_res["residents"]] == [one_rid]
+    assert client.get(f"{url}/evaluations?company=unknown").status_code == 404
+
+
+def test_journal_step_supports_resident_call_and_reasoning_content():
+    from ai_town.journal import journal_step
+
+    event = {
+        "week": 8,
+        "kind": "resident_call",
+        "actor": "kernel",
+        "data": {
+            "resident_id": "U03",
+            "stage": "blind_choice",
+            "product_id": None,
+            "options": {"方案1": "product-000001"},
+            "view": {"hard_constraints": ["条件1"], "dialogues": {"方案1": []}},
+            "output": {"chosen_option": "outside", "reviews": {}},
+            "provider": "deepseek",
+            "model": "test-model",
+            "thinking": "enabled",
+            "attempts": [
+                {
+                    "request_parameters": {"model": "test-model"},
+                    "input_messages": [
+                        {"role": "system", "content": "sys"},
+                        {"role": "user", "content": '{"hard_constraints":["条件1"]}'},
+                    ],
+                    "http_status": 200,
+                    "finish_reason": "stop",
+                    "response": {
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": '{"chosen_option":"outside","reviews":{}}',
+                                    "reasoning_content": "逐步核对硬约束",
+                                }
+                            }
+                        ]
+                    },
+                }
+            ],
+        },
+    }
+    step = journal_step(event, {})
+    assert step["kind"] == "resident_call" and step["stage"] == "blind_choice"
+    assert step["options"] == {"方案1": "product-000001"}
+    assert step["calls"][0]["reasoning_content"] == "逐步核对硬约束"
+    assert step["requests"][0]["messages"][0]["content"] == "sys"

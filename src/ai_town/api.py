@@ -141,8 +141,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         week: int | None = Query(default=None, ge=0),
         after: int = Query(default=0, ge=0),
         limit: int = Query(default=12, ge=1, le=50),
+        kind: str | None = Query(default=None),
     ):
-        return service.store.decision_journal(run_id, company, week, after, limit)
+        return service.store.decision_journal(run_id, company, week, after, limit, kind=kind)
+
+    @app.get("/runs/{run_id}/evaluations")
+    def evaluations(
+        run_id: str,
+        week: int | None = Query(default=None, ge=0),
+        up_to_week: int | None = Query(default=None, ge=0),
+        company: str | None = Query(default=None),
+        resident: str | None = Query(default=None),
+    ):
+        return service.store.resident_evaluations(
+            run_id, week=week, up_to_week=up_to_week, company=company, resident=resident
+        )
 
     @app.get("/runs/{run_id}/events")
     def events(

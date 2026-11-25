@@ -41,11 +41,18 @@ h2.section-title { margin-top: 24px; padding-top: 17px; border-top: 1px dashed v
 .roster-firm[aria-pressed="true"]::after { content: "▸"; color: var(--stamp); margin-left: auto; }
 .roster-firm .avatar { background-color: #544b49; }
 .roster-firm small { display: block; color: var(--dim); font-size: 11px; margin-top: 3px; }
-.record-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+.record-bar { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;
   padding-bottom: 15px; border-bottom: 1px solid var(--stroke); }
 .record-bar h2 { font-size: 21px; margin: 0; }
-.record-bar label { display: flex; align-items: center; gap: 9px; color: var(--dim); font-size: 12px; }
+.record-controls, .control-group { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.record-bar label { display: flex; align-items: center; gap: 7px; color: var(--dim); font-size: 12px; }
 #record-meta { margin: 5px 0 0; color: var(--dim); font-size: 12px; }
+.ws-brief { margin: 8px 0; }
+.ws-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.ws-text { margin: 6px 0; padding: 8px 10px; background: #1d1925; border-left: 2px solid var(--stamp);
+  white-space: pre-wrap; line-height: 1.7; font-size: 12px; }
+.needs-list { margin: 6px 0 10px; padding-left: 18px; line-height: 1.75; color: #eadbc6; }
+#eval-board { margin-top: 18px; }
 #timeline { list-style: none; margin: 18px 0 0; padding: 0; }
 .step { position: relative; display: grid; grid-template-columns: 54px minmax(0, 1fr);
   gap: 15px; padding-bottom: 18px; }

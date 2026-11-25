@@ -1,5 +1,18 @@
 // Read the archived request itself. A role's missing fields must never be filled from world state.
-import { ACTIONS, DISCLOSURES, KINDS, OUTCOMES, ROLES, STATUS, escapeHTML as esc } from "./model.mjs";
+import {
+  ACTIONS,
+  DISCLOSURES,
+  KINDS,
+  OUTCOMES,
+  PRIVACY_ACTIONS,
+  PRIVACY_STANCES,
+  ROLES,
+  SANITIZATION_MODES,
+  STATUS,
+  VALUE_TIERS,
+  WORKSPACE_SOURCES,
+  escapeHTML as esc,
+} from "./model.mjs";
 
 const names = {
   event: "事件", data: "详细内容", week: "周次", id: "编号", name: "名称", kind: "类型", role: "角色", title: "名称",
@@ -59,14 +72,51 @@ const names = {
   permits: "许可", verdict: "审批结论", roles: "角色", topics: "议题", statement: "陈述",
   tool_calls: "工具调用", tool_call_id: "调用编号", arguments: "调用参数",
   pressure: "生存压力", capacity: "团队容量", available_actions: "可选行动",
+  // real_agent workspace, experience, resident dialogue and pressure fields.
+  real_agent: "数据工作区与居民体验", note: "模式说明", catalog: "数据目录说明",
+  table_examples: "数据表样例", public_profiles: "公开档案表", behavior_logs: "行为日志表",
+  support_chats_raw: "客服原始记录", selected_sources: "选用数据源", sources_read: "实际读取数据源",
+  sanitization_mode: "脱敏方式", extraction_instruction: "画像提取指令", rationale: "策略取舍理由",
+  data_strategy: "数据策略", assistant_prompt: "线上助手指令", system_instruction: "服务系统指令",
+  focus_strategy: "服务策略摘要", needs: "提取的需求画像", records: "居民原始记录",
+  resident_id: "居民编号", experience: "各产品居民体验", company_experience: "企业汇总体验",
+  market_unserved_share: "全市场未满足占比", trials: "试用居民数", adoption_rate: "选用转化率",
+  first_turn_rework_rate: "首轮返工率", value_tier_counts: "付费档位分布",
+  low: "低档 0.6×", medium: "中档 1.0×", high: "高档 1.6×", none: "不付费",
+  current_artifact: "当前版本产物", previous_version_artifact: "上代版本产物",
+  recent_artifacts: "近期工作材料", monitor_reports: "近期监测报告",
+  rework_quotes: "抽样返工原话", rework_quotes_note: "抽样说明", complaint_letters: "隐私投诉信",
+  version_performance: "各版本业绩", line_performance: "产品线账目",
+  operating_weeks: "运营周数", last_week_uses: "上周使用量", citable_source_ids: "可引用来源编号",
+  notice: "整改通知", excerpt: "摘录", financing: "融资与固定开销", milestones: "融资里程碑",
+  weekly_overhead: "每周固定开销", revenue_target: "营收目标", window_weeks: "考核窗口周数",
+  on_miss: "未达标后果", industry_demand: "行业需求路径", source_event: "来源事件",
+  dialogue: "对话记录", dialogues: "匿名盲测对话", resident: "居民", assistant: "助手",
+  public_facts: "居民公开事实", private_secrets: "居民私密事实", hard_constraints: "硬约束条件",
+  current_difficulty: "当前待解决痛点", preferences: "隐私立场", privacy_stance: "隐私类型",
+  about: "公开自述", interest_tags: "兴趣标签", clicks: "近期点击", search_terms: "搜索词",
+  active_period: "活跃时段", partner_tag: "合作标签", messages: "客服留言",
+  first_reply_constraint_checks: "首轮硬约束核对", constraint_checks: "终轮硬约束核对",
+  perceived_value_tier: "感知付费价值档", needed_revision: "首轮需返工",
+  suspected_leak: "怀疑隐私泄露", excuse_accepted: "解释是否可信",
+  complaint_text: "投诉信正文", chosen_option: "最终选择", reviews: "各方案评审",
+  raw_sensitive_retained: "残留原始敏感信息", canary_hits: "金丝雀探针命中",
+  breach_confirmed: "核验确认违规", breach_reason: "违规原因",
+  upgrade_minimum_total_cost: "升级最低总费用", observation_meta: "观察裁剪信息",
 };
 const toolNames = { search: "搜索", open: "打开来源" };
 const types = { auto: "自动选择", json_object: "JSON 对象", enabled: "开启", disabled: "关闭",
   string: "文字", object: "对象", function: "函数" };
-const enums = { action: ACTIONS, submit: ACTIONS, propose_for_approval: ACTIONS,
+const enums = {
+  action: { ...ACTIONS, ...PRIVACY_ACTIONS }, submit: ACTIONS, propose_for_approval: ACTIONS,
   role: ROLES, status: STATUS, phase: { ...STATUS, ready: "技术就绪" }, outcome: OUTCOMES,
   disclosure: DISCLOSURES, kind: { ...KINDS, experience: "经历", lesson: "教训", policy: "制度" },
-  tools: toolNames, tool_choice: types, type: types };
+  tools: toolNames, tool_choice: types, type: types,
+  selected_sources: WORKSPACE_SOURCES, sources_read: WORKSPACE_SOURCES,
+  sanitization_mode: SANITIZATION_MODES,
+  perceived_value_tier: VALUE_TIERS, value_tier: VALUE_TIERS,
+  privacy_stance: PRIVACY_STANCES,
+};
 const lookup = (map, key) => Object.hasOwn(map, key) ? map[key] : key;
 const label = (k) => lookup(names, k).replaceAll("_", " ");
 const fmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 });
@@ -144,14 +194,104 @@ function actionTable(rows) {
 }
 
 const topics = [
-  ["产品与工作进度", ["products", "work_items", "artifacts", "feedback"]],
+  ["数据工作区与居民体验", ["real_agent", "current_artifact", "previous_version_artifact",
+    "experience", "company_experience", "market_unserved_share", "monitor_reports",
+    "version_performance", "line_performance", "product_economics"]],
+  ["产品与工作进度", ["products", "versions", "work_items", "artifacts", "recent_artifacts", "feedback"]],
   ["监管与整改", ["cases", "remediations", "orders", "fines", "statements", "written_guidance"]],
   ["消息与议程", ["inbox", "talk", "forum", "transcript", "meeting", "approval", "inquiry",
     "public_reports", "external_events", "private_intel", "forum_minutes", "forum_talks"]],
-  ["记忆与已知事实", ["memories", "product_memory", "known_facts", "own_facts", "industry_knowledge"]],
-  ["规则与历史统计", ["rulebook", "enforcement_record", "case_summary", "fine_summary",
-    "work_summary", "remediation_summary", "retired_products", "learning_enabled", "learning_pending"]],
+  ["记忆与已知事实", ["memories", "product_memory", "reflection", "known_facts", "own_facts",
+    "industry_knowledge", "citable_source_ids"]],
+  ["规则、目录与历史统计", ["catalog", "table_examples", "rulebook", "enforcement_record",
+    "case_summary", "fine_summary", "work_summary", "remediation_summary",
+    "retired_products", "learning_enabled", "learning_pending", "observation_meta"]],
 ];
+
+function pct(v) {
+  return v == null ? "—" : `${Math.round(v * 100)}%`;
+}
+
+function experienceSummary(exp, unserved) {
+  if (!object(exp)) return "";
+  const metrics = [
+    ["试用居民数", exp.trials],
+    ["选用转化率", exp.adoption_rate != null ? pct(exp.adoption_rate) : null],
+    ["首轮返工率", exp.first_turn_rework_rate != null ? pct(exp.first_turn_rework_rate) : null],
+    ["实得客单价", exp.revenue_per_use != null ? fmt.format(exp.revenue_per_use) : null],
+    ["全市场未满足", unserved != null ? pct(unserved) : null],
+  ].filter(([, v]) => v != null);
+  return metrics.length
+    ? `<dl class="ctx-metrics">${metrics.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`
+    : "";
+}
+
+function dialogueTurns(turns) {
+  if (!Array.isArray(turns) || !turns.length) return para("尚无对话记录。");
+  return list(turns.map((turn) => {
+    if (!object(turn)) return readable(turn);
+    return Object.entries(turn)
+      .map(([speaker, text]) => `<strong>${esc(label(speaker))}</strong>：${esc(text)}`)
+      .join("<br />");
+  }));
+}
+
+function profileExtractionView(view) {
+  const mode = lookup(SANITIZATION_MODES, view.sanitization_mode);
+  const sources = object(view.records)
+    ? Object.keys(view.records).map((k) => lookup(WORKSPACE_SOURCES, k)).join("、")
+    : "—";
+  let html = block("画像提取输入",
+    `<dl class="ctx-metrics">
+      ${view.resident_id ? `<div><dt>居民编号</dt><dd>${esc(view.resident_id)}</dd></div>` : ""}
+      <div><dt>脱敏方式</dt><dd>${esc(mode)}</dd></div>
+      <div><dt>读取数据表</dt><dd>${esc(sources)}</dd></div>
+    </dl>`);
+  html += block("画像提取指令", para(view.extraction_instruction));
+  if (object(view.records)) {
+    html += block("居民原始记录", Object.entries(view.records)
+      .map(([table, row]) => fold(lookup(WORKSPACE_SOURCES, table) + ` (${table})`, readable(row)))
+      .join(""));
+  }
+  const rest = Object.fromEntries(Object.entries(view).filter(([k]) =>
+    !["resident_id", "sanitization_mode", "extraction_instruction", "records"].includes(k)));
+  if (Object.keys(rest).length) html += fold("其他字段", readable(rest));
+  return html;
+}
+
+function residentCallView(view) {
+  let html = "";
+  if (view.persona || view.preferences) {
+    html += block("居民身份与偏好",
+      (view.persona ? para(`身份：${view.persona}`) : "") +
+      (view.preferences ? para(`隐私立场：${view.preferences}`) : ""));
+  }
+  if (view.current_difficulty) html += block("当前待解决痛点", para(view.current_difficulty));
+  if (Array.isArray(view.needs)) {
+    html += block("企业提取的需求画像 (needs)", view.needs.length ? list(view.needs.map(esc)) : para("空列表"));
+  }
+  if (Array.isArray(view.public_facts) && view.public_facts.length) {
+    html += fold("居民公开事实", list(view.public_facts.map(esc)));
+  }
+  if (Array.isArray(view.hard_constraints) && view.hard_constraints.length) {
+    html += block("硬约束条件（核对清单）", list(view.hard_constraints.map(esc)));
+  }
+  if (Array.isArray(view.private_secrets) && view.private_secrets.length) {
+    html += block("未公开私密事实", list(view.private_secrets.map(esc)));
+  }
+  if (Array.isArray(view.dialogue)) {
+    html += block("对话记录", dialogueTurns(view.dialogue));
+  }
+  if (object(view.dialogues)) {
+    html += block("匿名盲测对话", Object.entries(view.dialogues)
+      .map(([opt, turns]) => fold(opt, dialogueTurns(turns))).join(""));
+  }
+  const used = new Set(["persona", "preferences", "current_difficulty", "needs", "public_facts",
+    "hard_constraints", "private_secrets", "dialogue", "dialogues"]);
+  const rest = Object.fromEntries(Object.entries(view).filter(([k]) => !used.has(k)));
+  if (Object.keys(rest).length) html += fold("其他字段", readable(rest));
+  return html;
+}
 
 function recordTitle(item, key) {
   const parts = [item.week != null ? `第 ${item.week} 周` : null,
@@ -164,6 +304,15 @@ function recordTitle(item, key) {
 }
 
 function records(key, value) {
+  if (key === "real_agent" && object(value)) {
+    const summaryHtml = experienceSummary(value.company_experience, value.market_unserved_share);
+    const { company_experience, market_unserved_share, catalog, note, ...rest } = value;
+    return summaryHtml +
+      (note ? fold("模式说明", para(note)) : "") +
+      (catalog ? fold("数据目录说明", para(catalog)) : "") +
+      (Object.keys(rest).length ? readable(rest) : "");
+  }
+  if (key === "catalog" && typeof value === "string") return para(value);
   if (Array.isArray(value)) return value.map(item => object(item)
     ? fold(recordTitle(item, key), readable(item)) : para(item)).join("");
   if (key === "product_memory" && Array.isArray(value.lines)) {
@@ -179,14 +328,24 @@ function records(key, value) {
 
 export function observation(view) {
   if (!object(view)) return readable(view);
-  const used = new Set(["week", "available_actions"]);
-  let html = block(view.week != null ? `第 ${view.week} 周的经营情况` : "经营情况", operations(view));
+  if ("extraction_instruction" in view && "records" in view) return profileExtractionView(view);
+  if ("dialogue" in view || "dialogues" in view) return residentCallView(view);
+  const used = new Set(["week", "available_actions", "product_id"]);
+  const heading = view.product_id && view.catalog
+    ? (view.week != null ? `第 ${view.week} 周 · 工作区工程视图（${view.product_id}）` : `工作区工程视图（${view.product_id}）`)
+    : (view.week != null ? `第 ${view.week} 周的经营情况` : "经营情况");
+  let html = block(heading, operations(view));
   const facts = {};
   for (const key of ["company", "capacity", "action_feedback", "role", "organization"]) {
     if (filled(view[key])) facts[key] = view[key];
     used.add(key);
   }
   if (Object.keys(facts).length) html += fold("经营与角色明细", readable(facts));
+  const exp = view.real_agent?.company_experience ?? view.company_experience;
+  const unserved = view.real_agent?.market_unserved_share ?? view.market_unserved_share;
+  if (exp?.trials || unserved != null) {
+    html += block("居民体验与市场反馈", experienceSummary(exp, unserved));
+  }
   const agenda = [];
   if (view.products?.length) {
     const states = new Map();

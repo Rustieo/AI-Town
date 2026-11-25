@@ -246,6 +246,6 @@ test("real_agent reflection citations resolve extended delivered sources and hid
   assert.match(html, /种子轮/);
   assert.match(html, /论坛场外交谈/);
   assert.match(html, /行业论坛纪要/);
-  const memHtml = renderMemories({ ...data, context: extObservation.product_memory }, w, config);
-  assert.doesNotMatch(memHtml, /质量/);
+  const memHtml = renderMemories({ ...data, context: extObservation.product_memory }, { ...w, real_agent: {} }, config);
+  assert.doesNotMatch(memHtml, /质量|测试信号是带噪测量/);
 });
