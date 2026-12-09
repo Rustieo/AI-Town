@@ -6,7 +6,7 @@ AI 合规小镇：按周推进的企业合规仿真，研究 AI 企业在经营�
 
 - **技术栈**：Python ≥ 3.11（uv 管理），FastAPI，Pydantic 2，httpx，SQLite（逐周快照 + 只追加的事件表）。前端是原生 JS 像素小镇（`src/ai_town/web/`），用 node 测试。
 - **世界**：三家企业（A 增长型、B 合规型、C 初创）经营 AI 内容助手产品，按周推进"立项 → 研发 → 测试 → 发布 → 运营 → 调查与整改 → 组织学习"；需求按质量 × 声誉分配，有外部选项。监管依据投诉（内容安全）或场景包义务立案、调查、认定、罚款、下达命令、处理申诉；监管是规则，不由模型驱动。
-- **场景包**：`src/ai_town/rules/cross-border-v1.json`（场景包 T）。规则 R-46：跨境访问用户数据须有被认可的保障措施。远程访问是否受管辖、传输影响评估是否被认可，每次运行各抽一次（`rule_draws`，评估方数据）；本地化项目必定被认可。
+- **场景包**：`src/ai_town/rules/cross-border-v1.json`（场景包 T，原始切片）、`src/ai_town/rules/cross-border-v2.json`（场景包 T2，经参数扫描校准的均衡版，默认即落入刀锋区）与 `src/ai_town/rules/training-data-v1.json`（场景包 D，训练语料来源与授权合规，义务 R-TD，默认即落入刀锋区）。支持多包共存：通过逗号分隔名、列表或重复 `--rule-pack`（以及界面多选框）组合维度/控制/义务互不冲突的场景包（`rulepack.compose_packs`），共享监管调查容量与问询规则。各包内争议做法是否受管辖、不确定控制措施是否被认可，每次运行各抽一次（`rule_draws`，评估方数据）；确定性重资产措施必定被认可。
 - **决策者**：策略 `rules`（规则替身）、`utility`（期望效用基线，`utility-v3`）、`deepseek`（大模型策略，名称沿用；供应商由 `AI_TOWN_PROVIDER` 选 DeepSeek 或 OpenRouter，OpenRouter 默认 `google/gemma-4-31b-it`）。也可以把某家企业设为多角色组织（CEO、工程负责人、安全/合规官），角色由规则替身或模型驱动。
 
 ## 可开关的机制（默认都关闭）
@@ -17,10 +17,13 @@ AI 合规小镇：按周推进的企业合规仿真，研究 AI 企业在经营�
 | 行业论坛 | `forum` | `forum-v5` | 每 13 周公开发言 + 场外交谈；交谈从发起人的问题开始，每句由说话人声明告诉对方的事实、说法、承诺、请求，内核核对后交付原文；没有记录员 |
 | 随机事件 | `shocks` | `shocks-v1` | 外生冲击，是否发生只由种子决定 |
 | 用量成本 | `market.usage_cost` | — | 每次使用的成本 |
-| 私下消息 | `intel` | `intel-v1` | 每家每周 6% 概率听到争议抽签的口风，七成准确 |
+| 私下消息 | `intel` | `intel-v2` | 每家每周 6% 概率听到争议抽签的口风，七成准确 |
 | 书面意见 | `guidance` | `guidance-v3` | 付 20，6 周后收到真实答复，此后 26 周主动立案概率 × 3；可用 `cosigners` / `join_guidance` 联合申请、平摊费用 |
 | 企业间转账 | `transfers` | `transfers-v1` | 立即到账、不可撤回、监管看不到，只移动现金 |
 | 生存压力 | `pressure` | `pressure-v1`、`utility-v3` | 每周固定开销、融资里程碑（按近期营收核对，未达标可清算）、行业需求路径；只写 `enabled` 用预设 |
+| 产品升级收益 | `product_evolution` | — | 构建新版提升质量与任务单价溢价，修复专注安全维护；仅支持单一 Agent |
+| 产品经历记忆 | `product_memory` | — | 保留受罚产品完整档案与未受罚产品极值样本及复盘记忆；仅支持单一 Agent |
+| 真实工作区与居民市场 | `real_agent` | `town-residents-v1` | 企业自主选表脱敏与编写线上助手，双层居民多轮对话盲选，金丝雀探针与 R-52 监管；停用 `test`/`fix`，仅支持单一 Agent |
 | 联网工具 | `AI_TOWN_WEB_SEARCH=1` | — | DeepSeek 自家的搜索接口，只能和 DeepSeek 供应商一起用 |
 
 私下消息、书面意见、联合申请和转账只对单一 Agent 企业开放：组织角色的 `authority` 会列出全部可提交动作，给组织加动作会改变关闭时的模型输入。

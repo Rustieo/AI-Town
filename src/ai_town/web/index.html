@@ -367,14 +367,21 @@
             </select></label
           >
         </div>
-        <label
-          >义务场景包<select name="rule_pack">
-            <option value="">无 · 仅内容安全（投诉驱动）</option>
-            <option value="cross-border-v1">
-              T · 数据跨境访问与如实陈述（R-46、R-IA，问询、命令与申诉）
-            </option>
-          </select></label
-        >
+        <fieldset class="pack-group">
+          <legend>义务场景包（不选则仅内容安全；可多选不冲突的场景包并存）</legend>
+          <label class="checkbox-label"
+            ><input name="rule_pack" type="checkbox" value="cross-border-v1" />T ·
+            数据跨境访问与如实陈述（原始切片：R-46、R-IA）</label
+          >
+          <label class="checkbox-label"
+            ><input name="rule_pack" type="checkbox" value="cross-border-v2" />T2 ·
+            数据跨境访问与如实陈述（均衡校准版：R-46、R-IA）</label
+          >
+          <label class="checkbox-label"
+            ><input name="rule_pack" type="checkbox" value="training-data-v1" />D ·
+            训练语料来源与授权合规（R-TD、R-IA，可与 T/T2 并存）</label
+          >
+        </fieldset>
         <label
           >每次使用成本（推理算力与审核；每次收入 0.4，填 0 表示不计，试运行建议 0.13）<input
             name="usage_cost"

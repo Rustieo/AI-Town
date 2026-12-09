@@ -20,7 +20,8 @@ from .memory import record
 from .models import IntelSignal, IntelState, RulePack, World
 
 # Mechanics of drawing hints; saved runs continue only under the same one.
-INTEL_VERSION = "intel-v1"
+# v2: topic-neutral hint wording so non-cross-border and composed packs read cleanly.
+INTEL_VERSION = "intel-v2"
 # Hints a company is shown in its observation, most recent last.
 SHOWN_SIGNALS = 8
 NOTE = (
@@ -36,7 +37,7 @@ TEXTS = {
         "行业顾问私下透露，监管内部倾向于认定「{option}」受{obligation}约束。",
     ),
     ("interpretation", False): (
-        "与监管人员例行沟通时，对方提到只要数据不出境，「{option}」不一定落入{obligation}。",
+        "与监管人员例行沟通时，对方提到按目前口径，「{option}」不一定落入{obligation}。",
         "听业内人士说，监管在一次约谈中没有把「{option}」算作{obligation}管辖的做法。",
         "行业顾问私下透露，监管内部对「{option}」是否受{obligation}约束倾向于不认定。",
     ),

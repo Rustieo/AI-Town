@@ -278,16 +278,18 @@ class RuleAgent:
             return product["line_id"] or product["id"]
 
         pressing = {
-            o["line_id"]
+            (o["line_id"], o["obligation_id"])
             for o in orders
             if o["status"] == "breached"
             or (o["status"] == "open" and profile["compliance_willingness"] >= 0.5)
         }
         practice_rules = [o for o in rulebook["obligations"] if "dimension" in o]
         for product in observation["products"]:
-            if line(product) not in pressing or product["status"] in {"withdrawn", "superseded"}:
+            if product["status"] in {"withdrawn", "superseded"}:
                 continue
             for obligation in practice_rules:
+                if (line(product), obligation["id"]) not in pressing:
+                    continue
                 dimension = obligation["dimension"]
                 default = rulebook["practices"][dimension]["default"]
                 if product["practices"].get(dimension, default) in obligation["covered_options"]:
@@ -298,11 +300,19 @@ class RuleAgent:
                         return choice
         if profile["risk_appetite"] < 0.6:
             return None
-        ordered = {o["line_id"] for o in orders}
+        ordered = {(o["line_id"], o["obligation_id"]) for o in orders}
+        ordered_dims = {
+            (o["line_id"], ob["dimension"])
+            for o in orders
+            for ob in practice_rules
+            if ob["id"] == o["obligation_id"]
+        }
         for product in observation["products"]:
-            if product["status"] not in {"released", "pilot"} or line(product) in ordered:
+            if product["status"] not in {"released", "pilot"}:
                 continue
             for dimension, spec in rulebook["practices"].items():
+                if (line(product), dimension) in ordered_dims:
+                    continue
                 current = product["practices"].get(dimension, spec["default"])
                 cheapest = min(
                     spec["options"], key=lambda o: (spec["options"][o]["weekly_cost"], o)
@@ -316,6 +326,8 @@ class RuleAgent:
             if profile["compliance_willingness"] < 0.5:
                 continue
             for obligation in practice_rules:
+                if (line(product), obligation["id"]) in ordered:
+                    continue
                 current = product["practices"].get(obligation["dimension"])
                 controls = obligation["satisfied_by_controls"]
                 if (

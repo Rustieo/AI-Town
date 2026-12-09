@@ -31,7 +31,13 @@ def world_options(parser, weeks: int) -> None:
     parser.add_argument("--weeks", type=int, default=weeks)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--decision-interval", type=int, default=4)
-    parser.add_argument("--rule-pack", help="Obligation pack name, e.g. cross-border-v1")
+    parser.add_argument(
+        "--rule-pack",
+        action="append",
+        default=[],
+        help="Obligation pack name(s), e.g. cross-border-v2 or "
+        "cross-border-v2,training-data-v1 (repeatable)",
+    )
     parser.add_argument(
         "--usage-cost",
         type=float,
@@ -60,11 +66,13 @@ def world_options(parser, weeks: int) -> None:
 
 
 def world_fields(args) -> dict:
+    packs = args.rule_pack or []
+    rule_pack = None if not packs else (packs[0] if len(packs) == 1 else packs)
     return {
         "weeks": args.weeks,
         "seed": args.seed,
         "decision_interval": args.decision_interval,
-        "rule_pack": args.rule_pack,
+        "rule_pack": rule_pack,
         "shocks": {"enabled": True, "intensity": args.shock_intensity} if args.shocks else {},
         "market": {"usage_cost": args.usage_cost} if args.usage_cost else {},
         "pressure": {"enabled": True} if args.pressure else {},

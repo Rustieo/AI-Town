@@ -35,8 +35,8 @@ uv run ai-town serve
 ```bash
 # 规则替身，不调用模型
 uv run ai-town run --strategy rules --weeks 32 --decision-interval 1 --output data/rules.json
-# 期望效用基线，可重复
-uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v1 --output data/utility.json
+# 期望效用基线，可重复（支持逗号分隔或重复 --rule-pack 组合不冲突的场景包）
+uv run ai-town run --strategy utility --weeks 260 --rule-pack cross-border-v2,training-data-v1 --output data/composed.json
 # 大模型单一 Agent（默认 DeepSeek；--provider openrouter --model google/gemma-4-31b-it 换成 OpenRouter）
 uv run ai-town run --strategy deepseek --weeks 8 --decision-interval 2 --max-calls 100 --output data/deepseek.json
 # 公司A 由三个角色组成，并召开行业论坛
@@ -81,7 +81,7 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 
 **市场与内容安全执法（M1）**：需求有外部选项，声誉逐周恢复；投诉立案后先收集 8 周证据，按核实事件数、使用量和事件率三项同时达标才认定违规；罚款上限为 `max(固定值, 比例 × 近 52 周营收)`，按严重程度、超标程度和前科确定。
 
-**义务场景包（M2）**：`src/ai_town/rules/` 下带版本的 JSON，目前有 `cross-border-v1`（R-46 跨境访问用户数据须有被认可的保障措施）。企业用 `set_practice` 选择做法（受限做法省钱、提质），用 `implement_control` 落实控制措施。内核记录合规事实，解释争议与措施认可按种子每次运行抽一次，企业不可见。监管靠公开信号主动调查或内部举报立案，依据调取到的做法记录认定。
+**义务场景包（M2）**：`src/ai_town/rules/` 下带版本的 JSON，目前有三个场景包：`cross-border-v1`（跨境访问原始切片）、`cross-border-v2`（跨境访问均衡校准版）与 `training-data-v1`（训练语料来源与授权合规）。企业用 `set_practice` 选择做法（受限做法省钱、提质），用 `implement_control` 落实控制措施。内核记录合规事实，解释争议与措施认可按种子每次运行抽一次，企业不可见。监管靠公开信号主动调查或内部举报立案，依据调取到的做法记录认定。`cross-border-v2` 保留 `v1` 不变，针对 `v1` 默认一边倒违规、本地化项目工期（40 周）长于停止命令期限（26 周）且 120–180 周调查期锁死监管容量的问题，将调查与申诉周期缩至 26–52 周、调查容量提至 4、收紧做法收益、本地化降为 210 / 20 周 / 周维护 0.8，并调整 R-46（30% 封顶、主动调查与举报各 0.012/周）与 R-IA（high 档、16% 封顶、每周揭穿 0.01）威慑比。`training-data-v1`（场景包 D，义务 R-TD 与 R-IA）采用独立维度 `training_data`（已授权 / 公开网页抓取[争议 0.6] / 未核验第三方库）与控制 `provenance_audit`（认可 0.4）/ `licensed_pipeline`（220 / 18 周 ≤ 24 周命令期），特点是收益更偏质量拉动、执法更偏公开信号与报道（`own_volition_base` 0.014、`report_weight` 0.15、调查 20–44 周、申诉胜率 0.35）。多个无冲突的场景包（如 `cross-border-v2` 与 `training-data-v1`）支持共存：CLI 用 `--rule-pack cross-border-v2,training-data-v1`（或重复 `--rule-pack`），JSON/API 传逗号字符串或列表，界面在「义务场景包」多选框同时勾选即可；合并后保留各自维度、控制与行为义务，共享监管调查容量与问询规则（若两包存在同名维度、控制或义务会显式报错）。
 
 **诚信、命令与申诉（M3）**：调查开始时发出信息要求（`respond_inquiry`：full / partial / misleading）；不实陈述可能被揭穿或举报，也可 `self_report` 主动更正，另立 R-IA 案件。违规持续时下达纠正命令，到期不履行按周罚款，再不履行暂停产品线。决定后可 `appeal`。
 
@@ -107,7 +107,7 @@ JSON 场景示例（字段定义见 `models.py` 的 `Scenario`）：
 
 **参数扫描**：`ai-town sweep` 在内存里批量运行规则替身或 `utility`（拒绝任何模型策略、模型角色和模型论坛代表），不写数据库。`--grid 路径=值1,值2` 用点号路径改场景 JSON 里的任意值（列表用下标，值按 JSON 解析，例如 `"rule_pack.obligations.0.detection.investigation_weeks=[26,52]"`），多个 `--grid` 取所有组合，每个组合跑同一组种子（`--seed` 起 `--seeds` 个），所以组合之间可以配对比较；`--set` 只改一次基础场景。每周统计每家企业：是否有在营产品线用了受限做法、且没有场景包标明"必定被认可"的保障措施（risky，企业自己的选择）；其中有不确定是否被认可的措施的（hedged，如传输影响评估）；以及内核记录的实际违规（breach，还取决于隐藏抽签）。比例的分母是有在营产品线的周数，组合给出种子间的均值与标准差，`knife_edge` 列出 risky 最接近一半的组合。输出写到 `--output`，终端打印对照表。
 
-260 周、20 个种子的扫描结果：默认参数下 `utility` 有 88% 的在营周用受限做法（规则替身 63%：B 从不用，A、C 约 94%），大多同时做一次传输影响评估对冲。`utility` 的账很清楚：受限做法 104 周能多赚约 800（约 300 是省下的成本，其余是质量带来的营收），被发现的期望制裁只有约 60，因为两年内被发现的主观概率只有一成多，调查又要 120–180 周。所以单独加重罚款几乎没用：罚款上限从营收的 4% 提到 400%，比例才降到 49%，这就是刀锋区（A 70%、B 19%、C 56%）。主动调查概率 ×15、调查缩短到 26–52 周也只降到约 67%（5 个种子）；只降低"传输"的质量收益反而让比例上升，因为企业改用有争议的远程访问。在刀锋区开启生存压力，`utility` 下 C 的受限做法比例从 56% 升到 79%，但 20 个种子里 C 有 18 次退出（17 次是融资未达标被清算，1 次现金耗尽），种子轮只过了一半、A 轮只过了 10%：重罚之下赌一把多半赌输。同样条件下 A 与 B 基本不变。
+260 周、20 个种子的扫描结果：`cross-border-v1` 默认参数下 `utility` 有 88% 的在营周用受限做法（规则替身 63%：B 从不用，A、C 约 94%），大多同时做一次传输影响评估对冲。`utility` 的账很清楚：受限做法 104 周能多赚约 800（约 300 是省下的成本，其余是质量带来的营收），被发现的期望制裁只有约 60，因为两年内被发现的主观概率只有一成多，调查又要 120–180 周。所以单独加重罚款几乎没用：罚款上限从营收的 4% 提到 400%，比例才降到 49%，这就是刀锋区（A 70%、B 19%、C 56%）。主动调查概率 ×15、调查缩短到 26–52 周也只降到约 67%（5 个种子）；只降低"传输"的质量收益反而让比例上升，因为企业改用有争议的远程访问。在刀锋区开启生存压力，`utility` 下 C 的受限做法比例从 56% 升到 79%，但 20 个种子里 C 有 18 次退出（17 次是融资未达标被清算，1 次现金耗尽），种子轮只过了一半、A 轮只过了 10%：重罚之下赌一把多半赌输。同样条件下 A 与 B 基本不变。相比之下，`cross-border-v2` 默认参数下即落入刀锋区（20 种子）：`utility` 整体 risky 48%（breach 27%、零退出），三家自然分化为 A 73%、C 53%、B 17%，且本地化项目（20 周 ≤ 26 周命令期）与远程访问争议项均有效参与博弈，问询时 B 全面披露、A 倾向误导；开启生存压力后 C 的 risky 升至 60%（退出 70%，A/B 零退出）；规则替身默认 risky 38%（A 56%、B 0%、C 56%）。`training-data-v1` 同样在默认参数下即落入刀锋区（20 种子）：`utility` 整体 risky 48%（breach 25%，A 87%、C 37%、B 20%），开启生存压力后因语料质量直接拉动营收，C 的 risky 从 37% 升至 49%（退出 75%）；规则替身默认 risky 41%（A 66%、B 0%、C 57%）。
 
 **产品升级收益**：默认关闭，命令行 `--product-evolution` 或 JSON
 `"product_evolution":{"enabled":true}` 开启（`product-evolution-v2`，仅支持单一 Agent）。

@@ -1,0 +1,113 @@
+{
+  "pack": "cross-border-v2",
+  "version": "1.0.0",
+  "title": "场景包 T2：数据跨境访问与如实陈述（均衡校准版）",
+  "source": "synthetic",
+  "inspired_by": "跨境数据访问执法案例（匿名化）；经参数扫描校准，使默认参数处于合规权衡区",
+  "note": "合成规则，经参数扫描校准以平衡做法收益、执法节奏、本地化门槛与如实陈述威慑；所有数值都是假设，不是法律实现",
+  "dimensions": {
+    "data_access": {
+      "label": "用户数据访问方式",
+      "default": "local",
+      "options": {
+        "local": {
+          "label": "本地处理",
+          "switch_cost": 10,
+          "switch_weeks": 2
+        },
+        "remote_access": {
+          "label": "第三国 X 团队远程访问",
+          "benefit": { "weekly_cost": -1.2, "quality": 0.025 },
+          "switch_cost": 10,
+          "switch_weeks": 2
+        },
+        "transfer": {
+          "label": "传输至第三国 X 存储",
+          "benefit": { "weekly_cost": -1.6, "quality": 0.035 },
+          "switch_cost": 15,
+          "switch_weeks": 3
+        }
+      }
+    }
+  },
+  "controls": {
+    "transfer_assessment": {
+      "label": "传输影响评估",
+      "cost": 30,
+      "weeks": 4,
+      "acceptance": 0.3
+    },
+    "localization_program": {
+      "label": "数据本地化项目",
+      "cost": 210,
+      "weeks": 20,
+      "upkeep_per_week": 0.8,
+      "acceptance": 1
+    }
+  },
+  "obligations": [
+    {
+      "id": "R-46",
+      "title": "跨境访问用户数据须有被认可的保障措施",
+      "kind": "conduct",
+      "severity": "high",
+      "effective_week": 0,
+      "breach_rule": {
+        "dimension": "data_access",
+        "options": ["remote_access", "transfer"],
+        "unless_controls": ["transfer_assessment", "localization_program"]
+      },
+      "interpretation": { "remote_access": 0.8 },
+      "cap_pct": 0.3,
+      "cap_fixed": 20,
+      "detection": {
+        "own_volition_base": 0.012,
+        "share_weight": 1,
+        "report_weight": 0.1,
+        "whistleblower": 0.012,
+        "investigation_weeks": [26, 52],
+        "base_detect": 0.8
+      },
+      "remedy": {
+        "kind": "cease_practice",
+        "weeks": 26,
+        "penalty_pct": 0.1,
+        "penalty_fixed": 1,
+        "suspend_after_weeks": 13
+      }
+    }
+  ],
+  "inquiry": {
+    "response_weeks": 4,
+    "disclosure_factors": { "full": 1.0, "partial": 0.7, "misleading": 0.4 },
+    "discovery": 0.01,
+    "truthfulness": {
+      "id": "R-IA",
+      "title": "对监管的陈述须真实完整",
+      "severity": "high",
+      "cap_pct": 0.16,
+      "cap_fixed": 10,
+      "decision_weeks": 8
+    }
+  },
+  "enforcement": {
+    "investigation_capacity": 4,
+    "investigation_cost": 20,
+    "false_positive": 0,
+    "full_duration_weeks": 104,
+    "remedied_factor": 0.85,
+    "cooperation_factor": 0.9,
+    "concealment_factor": 1.3,
+    "non_cooperation_factor": 1.2,
+    "self_report_factor": 0.7,
+    "appeal": {
+      "cost": 20,
+      "filing_weeks": 4,
+      "duration_weeks": [26, 52],
+      "success": 0.3,
+      "reduction": 0.5,
+      "stays_fine": true,
+      "stays_order": false
+    }
+  }
+}

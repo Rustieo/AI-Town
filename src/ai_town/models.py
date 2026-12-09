@@ -1024,9 +1024,23 @@ class Scenario(Model):
     @classmethod
     def load_named_pack(cls, value):
         if isinstance(value, str):
-            from .rulepack import load_pack
+            from .rulepack import load_packs
 
-            return load_pack(value)
+            return load_packs(value)
+        if isinstance(value, list):
+            if not value:
+                return None
+            from .rulepack import compose_packs, load_packs
+
+            packs = []
+            for item in value:
+                if isinstance(item, str):
+                    packs.append(load_packs(item))
+                elif isinstance(item, RulePack):
+                    packs.append(item)
+                else:
+                    packs.append(RulePack.model_validate(item))
+            return compose_packs(packs)
         return value
 
     @model_validator(mode="after")

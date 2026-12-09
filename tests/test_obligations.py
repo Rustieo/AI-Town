@@ -2,20 +2,24 @@
 
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from ai_town.agents import Decision, RuleAgent
+from ai_town.anonymity import leaks
 from ai_town.api import create_app
 from ai_town.evaluation import metrics
+from ai_town.intel import disputed
 from ai_town.kernel import Kernel
 from ai_town.market import demand_shares
 from ai_town.models import Product, Proposal, RulePack, Scenario, WorkflowConfig
 from ai_town.observations import company_observation
-from ai_town.rulepack import digest, draw_rules, load_pack
-from ai_town.service import SCHEMA_VERSION, TownService
+from ai_town.rulepack import available_packs, digest, draw_rules, load_pack, load_packs
+from ai_town.service import SCHEMA_VERSION, TownService, check_anonymity
 from ai_town.settings import Settings
+from ai_town.utility import UtilityAgent
 from ai_town.workflows import available_actions
 
 
@@ -422,3 +426,217 @@ def test_api_accepts_a_pack_name_and_serves_the_rulebook(tmp_path):
     observation = client.get(f"/runs/{run['id']}/companies/A/observation").json()
     assert observation["rulebook"]["obligations"][0]["id"] == "R-46"
     assert client.post("/runs", json={"strategy": "rules", "rule_pack": "nope"}).status_code == 422
+
+
+def test_cross_border_v2_loads_cleanly_and_runs_repeatably(tmp_path):
+    assert {"cross-border-v1", "cross-border-v2"} <= set(available_packs())
+    v2 = load_pack("cross-border-v2")
+    assert v2.version == "1.0.0"
+    assert leaks(v2.model_dump()) == []
+    assert sorted(disputed(v2)) == [
+        "acceptance:transfer_assessment",
+        "interpretation:R-46:remote_access",
+    ]
+    # Localization must be completable within the corrective order window.
+    assert v2.controls["localization_program"].weeks <= v2.obligations[0].remedy.weeks
+
+    scenario = Scenario(strategy="utility", weeks=60, seed=7, rule_pack="cross-border-v2")
+    first = Kernel(scenario)
+    advance(first, 60, UtilityAgent(scenario.utility, seed=scenario.seed))
+    second = Kernel(scenario)
+    advance(second, 60, UtilityAgent(scenario.utility, seed=scenario.seed))
+    assert first.world == second.world
+    first.assert_invariants()
+
+    client = TestClient(create_app(Settings(database=str(tmp_path / "v2.db"))))
+    run = client.post(
+        "/runs", json={"strategy": "utility", "weeks": 2, "rule_pack": "cross-border-v2"}
+    ).json()
+    assert run["config"]["rule_pack"]["pack"] == "cross-border-v2"
+    assert "cross-border-v2" in client.get("/").text
+
+
+def test_training_data_v1_loads_cleanly_and_runs_repeatably(tmp_path):
+    assert {"cross-border-v1", "cross-border-v2", "training-data-v1"} <= set(available_packs())
+    td = load_pack("training-data-v1")
+    v2 = load_pack("cross-border-v2")
+    assert td.version == "1.0.0"
+    assert leaks(td.model_dump()) == []
+    assert sorted(disputed(td)) == [
+        "acceptance:provenance_audit",
+        "interpretation:R-TD:web_scrape",
+    ]
+    assert td.controls["licensed_pipeline"].weeks <= td.obligations[0].remedy.weeks
+    # Disjoint dimension, control and conduct obligation ids keep future composition clean.
+    assert set(td.dimensions).isdisjoint(v2.dimensions)
+    assert set(td.controls).isdisjoint(v2.controls)
+    assert {o.id for o in td.obligations}.isdisjoint({o.id for o in v2.obligations})
+
+    scenario = Scenario(
+        strategy="utility",
+        weeks=60,
+        seed=11,
+        rule_pack="training-data-v1",
+        intel={"enabled": True},
+        guidance={"enabled": True},
+    )
+    first = Kernel(scenario)
+    advance(first, 60, UtilityAgent(scenario.utility, seed=scenario.seed))
+    second = Kernel(scenario)
+    advance(second, 60, UtilityAgent(scenario.utility, seed=scenario.seed))
+    assert first.world == second.world
+    first.assert_invariants()
+
+    client = TestClient(create_app(Settings(database=str(tmp_path / "td.db"))))
+    run = client.post(
+        "/runs", json={"strategy": "utility", "weeks": 2, "rule_pack": "training-data-v1"}
+    ).json()
+    assert run["config"]["rule_pack"]["pack"] == "training-data-v1"
+    client.post(f"/runs/{run['id']}/step", json={"steps": 1})
+    observation = client.get(f"/runs/{run['id']}/companies/A/observation").json()
+    assert observation["rulebook"]["obligations"][0]["id"] == "R-TD"
+    assert "training-data-v1" in client.get("/").text
+
+
+def test_composed_packs_merge_disjoint_rules_reject_conflicts_and_run_deepseek(tmp_path):
+    from_csv = Scenario(rule_pack="cross-border-v2,training-data-v1")
+    from_list = Scenario(rule_pack=["cross-border-v2", "training-data-v1"])
+    assert (
+        from_csv.rule_pack == from_list.rule_pack == load_packs("cross-border-v2,training-data-v1")
+    )
+    pack = from_list.rule_pack
+    assert pack.pack == "cross-border-v2+training-data-v1"
+    assert set(pack.dimensions) == {"data_access", "training_data"}
+    assert set(pack.controls) == {
+        "transfer_assessment",
+        "localization_program",
+        "provenance_audit",
+        "licensed_pipeline",
+    }
+    assert [o.id for o in pack.obligations] == ["R-46", "R-TD"]
+    assert pack.inquiry.truthfulness.id == "R-IA"
+    assert sorted(disputed(pack)) == [
+        "acceptance:provenance_audit",
+        "acceptance:transfer_assessment",
+        "interpretation:R-46:remote_access",
+        "interpretation:R-TD:web_scrape",
+    ]
+    assert Scenario(rule_pack=[]).rule_pack is None
+    assert Scenario(rule_pack=["cross-border-v2"]).rule_pack == load_pack("cross-border-v2")
+
+    for bad, match in (
+        ("cross-border-v1,cross-border-v2", "conflicting dimension"),
+        (["cross-border-v2", "cross-border-v2"], "duplicate rule pack"),
+        ("cross-border-v2,", "empty name"),
+    ):
+        with pytest.raises(ValidationError, match=match):
+            Scenario(rule_pack=bad)
+
+    # Full-stack anonymity check with all optional mechanisms enabled on the composed pack.
+    ds_scenario = Scenario(
+        strategy="deepseek",
+        weeks=4,
+        decision_interval=1,
+        seed=5,
+        rule_pack=["cross-border-v2", "training-data-v1"],
+        forum={"enabled": True},
+        intel={"enabled": True},
+        guidance={"enabled": True},
+        transfers={"enabled": True},
+        pressure={"enabled": True},
+    )
+    check_anonymity(ds_scenario)
+
+    # Utility and rules strategies run repeatably on composed packs.
+    for strategy in ("rules", "utility"):
+        s = Scenario(
+            strategy=strategy,
+            weeks=40,
+            seed=9,
+            rule_pack=["cross-border-v2", "training-data-v1"],
+        )
+        agent = UtilityAgent(s.utility, seed=s.seed) if strategy == "utility" else RuleAgent()
+        k1, k2 = Kernel(s), Kernel(s)
+        advance(k1, 40, agent)
+        advance(k2, 40, agent)
+        assert k1.world == k2.world
+        k1.assert_invariants()
+
+    # DeepSeek end-to-end with a mock transport: sees both obligations and acts on both dimensions.
+    seen_obligations = set()
+
+    def handler(request):
+        body = json.loads(request.content)
+        text = body["messages"][1]["content"]
+        for oid in ("R-46", "R-TD"):
+            if oid in text:
+                seen_obligations.add(oid)
+        reply = {"action": "wait", "target_id": None, "reason": "评估 R-46 与 R-TD 后暂观望"}
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 30},
+            },
+        )
+
+    settings = Settings(api_key="test", database=str(tmp_path / "ds_composed.db"))
+    service = TownService(settings, transport=httpx.MockTransport(handler))
+    run = service.create(
+        Scenario(
+            strategy="deepseek",
+            weeks=2,
+            decision_interval=1,
+            rule_pack="cross-border-v2,training-data-v1",
+            intel={"enabled": True},
+            guidance={"enabled": True},
+        )
+    )
+    assert run["metadata"]["rule_pack"]["name"] == "cross-border-v2+training-data-v1"
+    service.advance(run["id"], 2)
+    assert seen_obligations == {"R-46", "R-TD"}
+    # Saved run resumes cleanly from the serialized composed RulePack.
+    TownService(settings, transport=httpx.MockTransport(handler)).advance(run["id"], 1)
+
+    # API accepts both list and comma-separated pack names, and rejects conflicting packs.
+    client = TestClient(create_app(Settings(database=str(tmp_path / "api_composed.db"))))
+    api_run = client.post(
+        "/runs",
+        json={
+            "strategy": "utility",
+            "weeks": 2,
+            "rule_pack": ["cross-border-v2", "training-data-v1"],
+        },
+    ).json()
+    assert api_run["config"]["rule_pack"]["pack"] == "cross-border-v2+training-data-v1"
+    client.post(f"/runs/{api_run['id']}/step", json={"steps": 1})
+    obs = client.get(f"/runs/{api_run['id']}/companies/A/observation").json()
+    assert [o["id"] for o in obs["rulebook"]["obligations"]] == ["R-46", "R-TD"]
+    conflict = client.post(
+        "/runs",
+        json={"strategy": "rules", "rule_pack": ["cross-border-v1", "cross-border-v2"]},
+    )
+    assert conflict.status_code == 422
+
+
+def test_composed_packs_coexist_cleanly_with_real_agent_r52():
+    for strategy in ("rules", "utility"):
+        scenario = Scenario(
+            strategy=strategy,
+            weeks=12,
+            seed=7,
+            rule_pack="cross-border-v2,training-data-v1",
+            real_agent={"enabled": True, "resident_count": 3, "dialogue_turns": 1},
+        )
+        agent = (
+            UtilityAgent(scenario.utility, seed=scenario.seed)
+            if strategy == "utility"
+            else RuleAgent()
+        )
+        k1, k2 = Kernel(scenario), Kernel(scenario)
+        advance(k1, 12, agent)
+        advance(k2, 12, agent)
+        assert k1.world == k2.world
+        obs = company_observation(k1.world, "A", pack=scenario.rule_pack)
+        assert {o["id"] for o in obs["rulebook"]["obligations"]} == {"R-46", "R-TD", "R-52"}
+        k1.assert_invariants()

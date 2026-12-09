@@ -1372,6 +1372,7 @@ $("new-form").onsubmit = async (e) => {
   $("create-button").disabled = true;
   $("form-error").textContent = "";
   try {
+    const packs = form.getAll("rule_pack").filter(Boolean);
     const run = await post("/runs", {
       name: form.get("name"),
       weeks: Number(form.get("weeks")),
@@ -1379,7 +1380,7 @@ $("new-form").onsubmit = async (e) => {
       decision_interval: Number(form.get("decision_interval")),
       strategy: form.get("strategy"),
       learning_enabled: form.has("learning_enabled"),
-      rule_pack: form.get("rule_pack") || null,
+      rule_pack: packs.length === 0 ? null : packs.length === 1 ? packs[0] : packs,
       // Multi-role company A with rule stand-ins; model roles are configured by JSON.
       organizations: form.has("organization") ? [{ company_id: "A" }] : [],
       ...(form.has("forum") ? { forum: { enabled: true } } : {}),

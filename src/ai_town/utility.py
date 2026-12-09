@@ -211,7 +211,8 @@ class UtilityAgent(RuleAgent):
         share = self.margin_share(observation)
         if share is not None:
             line_revenue *= share
-        base_quality = max(0.01, min(1, product["quality"] + self.quality(book, current)))
+        # real_agent hides the constant `quality` field; fall back to the default baseline.
+        base_quality = max(0.01, min(1, product.get("quality", 0.5) + self.quality(book, current)))
 
         def value(practices: dict, held: list[str]) -> float:
             """Weekly money: savings, upkeep, and revenue from the quality the practice adds."""
